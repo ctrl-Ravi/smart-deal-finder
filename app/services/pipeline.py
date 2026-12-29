@@ -349,6 +349,8 @@ async def process_incoming_deal(
             raw_text=deal.raw_text,
             raw_url=deal.raw_url,
             platform=deal.merchant_platform,
+            canonical_url=deal.canonical_url,
+            external_product_id=deal.external_product_id,
         )
         metrics.record_affiliate_ms((time.perf_counter() - t_aff) * 1000.0)
         deal.affiliate_url = conv.url

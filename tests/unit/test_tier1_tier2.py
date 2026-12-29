@@ -22,6 +22,26 @@ async def test_amazon_direct_tag_skips_external_apis(test_settings: Settings):
     assert conv.provider_status()["amazon_direct"]["configured"] is True
 
 
+@pytest.mark.asyncio
+async def test_amazon_direct_tag_works_for_resolved_shortlink(test_settings: Settings):
+    test_settings.amazon_associate_tag = "topdeal035-21"
+    conv = AffiliateConverter(test_settings)
+
+    res = await conv.convert_deal(
+        raw_text="Tata Grand Coffee 200g ₹317\nBuy: https://amzn.to/4DD71ho",
+        raw_url="https://amzn.to/4DD71ho",
+        platform="amazon",
+        canonical_url="https://www.amazon.in/dp/B0COFFEE99",
+        external_product_id="B0COFFEE99",
+    )
+    assert res.converted is True
+    assert res.provider == "amazon_direct"
+    assert res.url == "https://www.amazon.in/dp/B0COFFEE99?tag=topdeal035-21"
+    assert res.converted_text is not None
+    assert "https://www.amazon.in/dp/B0COFFEE99?tag=topdeal035-21" in res.converted_text
+    assert "https://amzn.to/4DD71ho" not in res.converted_text
+
+
 def test_worker_heartbeat_surfaces_in_admin_overview(client: TestClient):
     hb = client.post(
         "/api/v1/worker/heartbeat",

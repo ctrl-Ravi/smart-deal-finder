@@ -125,6 +125,8 @@ class AffiliateConverter:
         raw_text: str,
         raw_url: str | None,
         platform: str | None = None,
+        canonical_url: str | None = None,
+        external_product_id: str | None = None,
     ) -> AffiliateConversionResult:
         """
         Convert ALL product/store URLs inside raw_text in ONE single API call
@@ -135,14 +137,18 @@ class AffiliateConverter:
         if not primary_url and not urls:
             return AffiliateConversionResult(url=None, provider="none", converted=False, error="no_url")
 
-        # Tier 1 speed win: instant <1ms direct Amazon Associates tagging ONLY for single-URL canonical ASIN posts
+        # Tier 1 speed win: instant <1ms direct Amazon Associates tagging ONLY for single-URL Amazon posts
         if (
             len(urls) <= 1
             and (platform or "").lower() == "amazon"
             and self._settings.amazon_associate_tag
             and primary_url
         ):
-            asin = extract_external_product_id(primary_url, "amazon")
+            asin = (
+                external_product_id
+                or (extract_external_product_id(canonical_url, "amazon") if canonical_url else None)
+                or extract_external_product_id(primary_url, "amazon")
+            )
             if asin:
                 tagged = f"https://www.amazon.in/dp/{asin}?tag={self._settings.amazon_associate_tag.strip()}"
                 replaced_text = raw_text.replace(primary_url, tagged) if raw_text else tagged
