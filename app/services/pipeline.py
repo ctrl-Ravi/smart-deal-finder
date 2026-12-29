@@ -181,11 +181,13 @@ async def process_incoming_deal(
         default_platform=source.default_platform if source else None,
     )
 
-    # Resolve shortened links (amzn.to, fkrt.site, myntr.it) with SSRF guard + DB cache
+    # Resolve shortened links (amzn.to, fkrt.site, myntr.it, link.amazon, etc.) with SSRF guard + DB cache
     # so different shortlinks pointing to the same ASIN/PID deduplicate accurately.
+    resolved_primary_raw_url: str | None = None
     if parsed.raw_url and not parsed.external_product_id:
         resolved = await resolve_shortlink_cached(db, parsed.raw_url, settings)
         if resolved is not None:
+            resolved_primary_raw_url = resolved.resolved_url
             parsed.canonical_url = resolved.canonical_url or parsed.canonical_url
             parsed.merchant_platform = resolved.merchant_platform or parsed.merchant_platform
             parsed.external_product_id = resolved.external_product_id or parsed.external_product_id
@@ -349,8 +351,11 @@ async def process_incoming_deal(
     affiliate_converted = False
 
     if needs_affiliate and not deal.affiliate_converted_at:
-        # Resolve extra Amazon shortlinks when AMAZON_ASSOCIATE_TAG is set on multi-link Amazon-only posts
+        # Resolve Amazon shortlinks when AMAZON_ASSOCIATE_TAG is set (preserves query params for /ax/claim, /b, /s!)
         resolved_asins: dict[str, str] = {}
+        resolved_urls: dict[str, str] = {}
+        if deal.raw_url and resolved_primary_raw_url:
+            resolved_urls[deal.raw_url] = resolved_primary_raw_url
         if settings.amazon_associate_tag and deal.raw_text:
             unique_urls = list(dict.fromkeys(extract_urls(deal.raw_text)))
             if len(unique_urls) >= 2 and all(detect_platform(u) == "amazon" for u in unique_urls):
@@ -364,8 +369,10 @@ async def process_incoming_deal(
                         continue
                     if is_shortener_url(u):
                         res_u = await resolve_shortlink_cached(db, u, settings)
-                        if res_u and res_u.merchant_platform == "amazon" and res_u.external_product_id:
-                            resolved_asins[u] = res_u.external_product_id
+                        if res_u:
+                            resolved_urls[u] = res_u.resolved_url
+                            if res_u.merchant_platform == "amazon" and res_u.external_product_id:
+                                resolved_asins[u] = res_u.external_product_id
 
         # GOLDEN RULE: convert ONCE per deal (ALL links in 1 single step!)
         t_aff = time.perf_counter()
@@ -376,6 +383,7 @@ async def process_incoming_deal(
             canonical_url=deal.canonical_url,
             external_product_id=deal.external_product_id,
             resolved_asins=resolved_asins or None,
+            resolved_urls=resolved_urls or None,
         )
         metrics.record_affiliate_ms((time.perf_counter() - t_aff) * 1000.0)
         deal.affiliate_url = conv.url

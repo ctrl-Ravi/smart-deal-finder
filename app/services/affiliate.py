@@ -6,12 +6,40 @@ from collections import deque
 from dataclasses import dataclass
 from threading import Lock
 
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
 import httpx
 
 from app.core.config import Settings
 from app.services.normalizer import detect_platform, extract_external_product_id, extract_urls
 
 logger = logging.getLogger(__name__)
+
+_AMAZON_DIRECT_STRIP_PARAMS: frozenset[str] = frozenset(
+    {"tag", "ascsubtag", "linkcode", "linkid", "ref", "ref_"}
+)
+
+
+def _tag_amazon_url(target_url: str | None, tag: str, asin: str | None = None) -> str | None:
+    """Build a direct Amazon Associates URL for either a product ASIN or a promo/claim/search page."""
+    if asin:
+        return f"https://www.amazon.in/dp/{asin}?tag={tag}"
+    if not target_url:
+        return None
+    try:
+        parsed = urlparse(target_url)
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    if host not in ("amazon.in", "amazon.com"):
+        return None
+    qs = [
+        (k, v)
+        for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+        if k.lower() not in _AMAZON_DIRECT_STRIP_PARAMS
+    ]
+    qs.append(("tag", tag))
+    return urlunparse(parsed._replace(query=urlencode(qs)))
 
 
 @dataclass(frozen=True)
@@ -128,11 +156,13 @@ class AffiliateConverter:
         canonical_url: str | None = None,
         external_product_id: str | None = None,
         resolved_asins: dict[str, str] | None = None,
+        resolved_urls: dict[str, str] | None = None,
     ) -> AffiliateConversionResult:
         """
         Convert ALL product/store URLs inside raw_text in ONE single step:
-          - If AMAZON_ASSOCIATE_TAG is set and ALL URLs resolve to Amazon ASINs (single OR multi-link!),
-            tag every link directly with ?tag=<tag> in <1ms with zero external API calls.
+          - If AMAZON_ASSOCIATE_TAG is set and ALL URLs resolve to Amazon ASINs or amazon.in/amazon.com pages
+            (including /ax/claim, /b?node=..., /s?k=..., single OR multi-link!), tag every link directly
+            with ?tag=<tag> (stripping competitor tags) in <1ms with zero external API calls.
           - Otherwise send full deal text to Affiliaters/EarnKaro in 1 API call.
         """
         urls = extract_urls(raw_text)
@@ -147,15 +177,19 @@ class AffiliateConverter:
             direct_map: dict[str, str] = {}
             for u in unique_urls:
                 asin = (resolved_asins or {}).get(u)
+                resolved_target = (resolved_urls or {}).get(u)
                 if not asin and u == primary_url:
                     asin = (
                         external_product_id
                         or (extract_external_product_id(canonical_url, "amazon") if canonical_url else None)
                     )
+                if not resolved_target and u == primary_url:
+                    resolved_target = canonical_url or u
                 if not asin and (detect_platform(u) == "amazon" or (u == primary_url and (platform or "").lower() == "amazon")):
-                    asin = extract_external_product_id(u, "amazon")
-                if asin:
-                    direct_map[u] = f"https://www.amazon.in/dp/{asin}?tag={tag}"
+                    asin = extract_external_product_id(resolved_target or u, "amazon")
+                tagged = _tag_amazon_url(resolved_target or u, tag, asin=asin)
+                if tagged:
+                    direct_map[u] = tagged
 
             if len(direct_map) == len(unique_urls):
                 replaced_text = raw_text or ""

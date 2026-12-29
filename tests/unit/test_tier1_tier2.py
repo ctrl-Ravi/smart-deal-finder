@@ -106,6 +106,27 @@ async def test_amazon_direct_multi_link_post_tags_all_links(test_settings: Setti
     assert "amzn.to" not in res.converted_text
 
 
+@pytest.mark.asyncio
+async def test_amazon_direct_tags_non_product_claim_page_and_strips_competitor_tag(test_settings: Settings):
+    test_settings.amazon_associate_tag = "topdealrank-21"
+    conv = AffiliateConverter(test_settings)
+
+    claim_url = "https://www.amazon.in/ax/claim?arb=6e5c03b3-c926-4106-8a1a-e935665469b7&tag=aad0-21"
+    res = await conv.convert_deal(
+        raw_text="Amazon Now Get Rs.100 Cashback\nhttps://amzn.to/4AUjryJ",
+        raw_url="https://amzn.to/4AUjryJ",
+        platform="amazon",
+        resolved_urls={"https://amzn.to/4AUjryJ": claim_url},
+    )
+    assert res.converted is True
+    assert res.provider == "amazon_direct"
+    assert res.url is not None
+    assert "arb=6e5c03b3-c926-4106-8a1a-e935665469b7" in res.url
+    assert "tag=topdealrank-21" in res.url
+    assert "tag=aad0-21" not in res.url
+    assert "https://amzn.to/4AUjryJ" not in (res.converted_text or "")
+
+
 def test_worker_heartbeat_surfaces_in_admin_overview(client: TestClient):
     hb = client.post(
         "/api/v1/worker/heartbeat",
