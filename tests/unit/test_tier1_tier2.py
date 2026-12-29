@@ -42,6 +42,15 @@ async def test_amazon_direct_tag_works_for_resolved_shortlink(test_settings: Set
     assert "https://amzn.to/4DD71ho" not in res.converted_text
 
 
+def test_link_amazon_recognized_as_amazon_shortener():
+    from app.services.normalizer import detect_platform, is_shortener_url
+
+    assert detect_platform("https://link.amazon/B0761Tzwj") == "amazon"
+    assert is_shortener_url("https://link.amazon/B0761Tzwj") is True
+    assert is_shortener_url("https://amzn.asia/d/abc123") is True
+    assert is_shortener_url("https://myntra.bitIy.in/uk4Zg8i") is True
+
+
 def test_worker_heartbeat_surfaces_in_admin_overview(client: TestClient):
     hb = client.post(
         "/api/v1/worker/heartbeat",

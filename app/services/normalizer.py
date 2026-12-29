@@ -127,7 +127,7 @@ TRACKING_QUERY_PARAMS: frozenset[str] = frozenset(
 )
 
 PLATFORM_DOMAINS: list[tuple[str, tuple[str, ...]]] = [
-    ("amazon", ("amazon.in", "amazon.com", "amzn.to", "amzn.in", "a.co", "amazn.ltd")),
+    ("amazon", ("amazon.in", "amazon.com", "amzn.to", "amzn.in", "amzn.eu", "amzn.asia", "a.co", "amazn.ltd", "link.amazon")),
     ("flipkart", ("flipkart.com", "fkrt.it", "fktr.in", "dl.flipkart.com", "fkrt.co", "fkrt.site")),
     ("myntra", ("myntra.com", "myntr.it", "myntr.in")),
     ("ajio", ("ajio.com", "ajiio.in")),
@@ -142,10 +142,10 @@ PLATFORM_DOMAINS: list[tuple[str, tuple[str, ...]]] = [
 
 SHORTENER_DOMAINS: frozenset[str] = frozenset(
     {
-        "amzn.to", "amzn.in", "a.co", "amazn.ltd",
+        "amzn.to", "amzn.in", "amzn.eu", "amzn.asia", "a.co", "amazn.ltd", "link.amazon",
         "fkrt.it", "fktr.in", "fkrt.co", "fkrt.site",
         "myntr.it", "myntr.in", "ajiio.in",
-        "pwap.in", "extp.in", "bitli.in", "clnk.in", "wishlink.com", "l.wl.co",
+        "pwap.in", "extp.in", "bitli.in", "bitiy.in", "clnk.in", "wishlink.com", "l.wl.co",
         "bit.ly", "tinyurl.com", "t.co", "t.ly", "ekaro.in", "cutt.ly", "rb.gy", "is.gd",
     }
 )
@@ -333,7 +333,7 @@ def is_shortener_url(url: str | None) -> bool:
     if not url:
         return False
     host = (urlparse(url).hostname or "").lower().removeprefix("www.")
-    return host in SHORTENER_DOMAINS
+    return any(host == d or host.endswith(f".{d}") for d in SHORTENER_DOMAINS)
 
 
 def extract_external_product_id(url: str | None, platform: str | None) -> str | None:
