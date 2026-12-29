@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+*.db
+*.db-journal
+*.sqlite3
+sessions/
+*.session
+*.session-journal
+media/
+dist/
+build/
+*.egg-info/

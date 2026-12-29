@@ -1,0 +1,58 @@
+services:
+  - type: web
+    name: smart-deal-finder
+    runtime: python
+    region: ohio
+    plan: free
+    # Includes Telethon so the MTProto userbot can run inside the same single free service
+    buildCommand: pip install ".[userbot]"
+    # Free tier has no preDeployCommand, so run Alembic migrations right before starting Uvicorn
+    startCommand: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT"
+    healthCheckPath: /health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_DIRECT_URL
+        sync: false
+      - key: API_KEYS
+        sync: false
+      - key: LISTENER_BOT_TOKEN
+        sync: false
+      - key: LISTENER_WEBHOOK_SECRET
+        sync: false
+      - key: WISHLIST_BOT_TOKEN
+        sync: false
+      - key: WISHLIST_BOT_USERNAME
+        value: tdfwishlistbot
+      - key: WISHLIST_WEBHOOK_SECRET
+        sync: false
+      - key: AFFILIATERS_API_KEY
+        sync: false
+      - key: EARNKARO_API_KEY
+        sync: false
+      - key: AMAZON_ASSOCIATE_TAG
+        sync: false
+      - key: AUTO_DISPATCH_NOTIFICATIONS
+        value: "true"
+      - key: FAST_INGEST_MODE
+        value: "true"
+      - key: OUTBOX_BATCH_SIZE
+        value: "100"
+      # Render automatically injects RENDER_EXTERNAL_URL; internal /health self-ping uses it every 300s.
+      # Pair with an external free pinger (UptimeRobot / Cron-job.org) hitting https://<app>.onrender.com/health every 5 min.
+      - key: KEEP_ALIVE_INTERVAL_SECONDS
+        value: "300"
+      # Runs the MTProto userbot inside the same free web container (requires TG_* + ENGINE_INGEST_API_KEY below).
+      # IMPORTANT: Stop any local userbot daemon before deploying so two processes don't share TG_SESSION_STRING.
+      - key: EMBED_USERBOT
+        value: "true"
+      - key: ENGINE_INGEST_API_KEY
+        sync: false
+      - key: TG_API_ID
+        sync: false
+      - key: TG_API_HASH
+        sync: false
+      - key: TG_SESSION_STRING
+        sync: false
