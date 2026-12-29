@@ -50,7 +50,11 @@ async def listener_webhook(
     secret_header: str | None = Header(default=None, alias="X-Telegram-Bot-Api-Secret-Token"),
 ) -> dict[str, object]:
     """Receives forwarded deals, group posts, or admin channel posts via Telegram Bot API webhook."""
-    if not verify_webhook_secret(settings.listener_webhook_secret, secret_header):
+    if not verify_webhook_secret(
+        settings.listener_webhook_secret,
+        secret_header,
+        is_production=(settings.environment.lower() == "production"),
+    ):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid webhook secret")
 
     update = await request.json()
@@ -159,7 +163,11 @@ async def wishlist_webhook(
     secret_header: str | None = Header(default=None, alias="X-Telegram-Bot-Api-Secret-Token"),
 ) -> dict[str, object]:
     """Handles menu buttons, smart free-text prompts, and commands on the Wishlist Bot."""
-    if not verify_webhook_secret(settings.wishlist_webhook_secret, secret_header):
+    if not verify_webhook_secret(
+        settings.wishlist_webhook_secret,
+        secret_header,
+        is_production=(settings.environment.lower() == "production"),
+    ):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid webhook secret")
 
     update = await request.json()

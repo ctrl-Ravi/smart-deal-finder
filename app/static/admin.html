@@ -810,15 +810,21 @@
         <span class="brand-name" style="font-size:1.1rem;">DealEngine</span>
       </div>
       <p class="muted" style="font-size:0.84rem;margin:0 0 16px;">
-        Sign in with your <strong>admin</strong> key from <code>API_KEYS</code> in <code>.env</code>. Stored only in this browser tab.
+        Protected Command Center. Sign in with your <strong>admin</strong> key from <code>API_KEYS</code>. Held only in this tab's memory and auto-locks after 30 minutes idle.
       </p>
       <form id="loginForm">
         <label class="field">
           Admin API Key
-          <input id="apiKeyInput" type="password" placeholder="Paste admin key…" required autocomplete="off" />
+          <div style="display:flex;gap:6px;">
+            <input id="apiKeyInput" type="password" placeholder="Paste admin key…" required autocomplete="off" spellcheck="false" />
+            <button type="button" class="btn btn-sm" id="toggleKeyVis" title="Show/Hide key" style="padding:0 11px;">Show</button>
+          </div>
         </label>
         <div id="loginError" style="color:var(--red-fg);font-size:0.8rem;margin-top:8px;"></div>
-        <button type="submit" class="btn btn-dark" style="width:100%;margin-top:14px;padding:10px;">Open Dashboard</button>
+        <button type="submit" class="btn btn-dark" style="width:100%;margin-top:14px;padding:10px;">Unlock Dashboard</button>
+        <div class="muted" style="font-size:0.72rem;margin-top:10px;text-align:center;">
+          Brute-force protected · auto-locks after 30 min idle
+        </div>
       </form>
     </div>
   </div>
@@ -885,8 +891,9 @@
             <span class="switch-track"></span>
           </label>
         </div>
-        <div class="footer-row" style="cursor:pointer;" id="logoutBtn">
-          <span style="color:var(--muted);">Sign out</span>
+        <div class="footer-row" style="cursor:pointer;" id="logoutBtn" title="Lock dashboard and clear key from this tab">
+          <span style="color:var(--muted);">Lock &amp; sign out</span>
+          <span class="pill p-gray" style="font-size:0.65rem;">30m idle</span>
         </div>
         <div class="org-card">
           <div class="org-avatar">TD</div>
@@ -1427,6 +1434,43 @@
         .replace(/'/g, "&#39;");
     }
 
+    function safeHttpUrl(raw) {
+      try {
+        const u = new URL(String(raw ?? ""));
+        return (u.protocol === "https:" || u.protocol === "http:") ? u.href : "";
+      } catch {
+        return "";
+      }
+    }
+
+    const IDLE_LOCK_MS = 30 * 60 * 1000;
+    let idleTimer = null;
+    function lockDashboard(reason = "") {
+      sessionStorage.removeItem(KEY_STORAGE);
+      apiKey = "";
+      stopLive();
+      clearTimeout(idleTimer);
+      document.getElementById("apiKeyInput").value = "";
+      document.getElementById("apiKeyInput").type = "password";
+      document.getElementById("toggleKeyVis").textContent = "Show";
+      document.getElementById("loginError").textContent = reason;
+      document.getElementById("loginOverlay").classList.remove("hidden");
+    }
+    function resetIdleTimer() {
+      if (!apiKey) return;
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => lockDashboard("Session locked after 30 minutes of inactivity."), IDLE_LOCK_MS);
+    }
+    ["click", "keydown", "mousemove", "scroll"].forEach(ev =>
+      document.addEventListener(ev, resetIdleTimer, { passive: true })
+    );
+    document.getElementById("toggleKeyVis").addEventListener("click", () => {
+      const inp = document.getElementById("apiKeyInput");
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      document.getElementById("toggleKeyVis").textContent = show ? "Hide" : "Show";
+    });
+
     function showToast(msg) {
       const el = document.getElementById("toast");
       el.textContent = msg;
@@ -1448,11 +1492,12 @@
       if (options.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
       const resp = await fetch(path, { ...options, headers });
       if (resp.status === 401 || resp.status === 403) {
-        sessionStorage.removeItem(KEY_STORAGE);
-        apiKey = "";
-        stopLive();
-        document.getElementById("loginOverlay").classList.remove("hidden");
+        lockDashboard("Unauthorized — check your admin API key.");
         throw new Error("Unauthorized — check your admin API key.");
+      }
+      if (resp.status === 429) {
+        const d = await resp.json().catch(() => ({}));
+        throw new Error(d.detail || "Too many failed attempts — please wait a few minutes.");
       }
       if (resp.status === 204) return null;
       const data = await resp.json().catch(() => ({}));
@@ -1717,8 +1762,8 @@
       });
       document.getElementById("sourcesBody").innerHTML = list.length
         ? list.map(s => {
-            const isUrl = String(s.identifier).startsWith("http");
-            const ident = isUrl ? `<a class="link mono" href="${esc(s.identifier)}" target="_blank" rel="noopener">${esc(s.identifier)}</a>` : `<span class="mono">${esc(s.identifier)}</span>`;
+            const safeUrl = safeHttpUrl(s.identifier);
+            const ident = safeUrl ? `<a class="link mono" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(s.identifier)}</a>` : `<span class="mono">${esc(s.identifier)}</span>`;
             return `<tr>
               <td class="mono">#${esc(s.id)}</td>
               <td><strong>${esc(s.name)}</strong></td>
@@ -2139,6 +2184,7 @@
       loadAll();
     }
     async function deleteRule(id) {
+      if (!confirm(`Delete forward rule #${id}? This cannot be undone.`)) return;
       await api(`/api/v1/forward-rules/${id}`, { method: "DELETE" });
       showToast(`Rule #${id} deleted`);
       loadAll();
@@ -2179,13 +2225,7 @@
       if (liveEnabled) startLive(); else stopLive();
     });
     document.getElementById("refreshBtn").addEventListener("click", () => loadAll(false));
-    document.getElementById("logoutBtn").addEventListener("click", () => {
-      sessionStorage.removeItem(KEY_STORAGE);
-      apiKey = "";
-      stopLive();
-      document.getElementById("apiKeyInput").value = "";
-      document.getElementById("loginOverlay").classList.remove("hidden");
-    });
+    document.getElementById("logoutBtn").addEventListener("click", () => lockDashboard(""));
 
     document.getElementById("loginForm").addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -2195,6 +2235,7 @@
         sessionStorage.setItem(KEY_STORAGE, apiKey);
         document.getElementById("loginOverlay").classList.add("hidden");
         document.getElementById("loginError").textContent = "";
+        resetIdleTimer();
         loadAll();
         startLive();
       } catch (err) {
@@ -2298,6 +2339,7 @@
 
     if (apiKey) {
       document.getElementById("loginOverlay").classList.add("hidden");
+      resetIdleTimer();
       loadAll();
       startLive();
     }

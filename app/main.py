@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, RedirectResponse
 
 from app.api.v1.routes import router as v1_router
@@ -137,11 +137,37 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
                 except asyncio.CancelledError:
                     pass
 
+    is_prod = settings.environment.lower() == "production"
     app = FastAPI(
         title=settings.app_name,
         version="0.1.0",
         lifespan=lifespan,
+        docs_url=None if is_prod else "/docs",
+        redoc_url=None if is_prod else "/redoc",
+        openapi_url=None if is_prod else "/openapi.json",
     )
+
+    @app.middleware("http")
+    async def security_headers_middleware(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        if request.url.path.startswith("/admin") or request.url.path == "/":
+            response.headers.setdefault(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; "
+                "base-uri 'self'; form-action 'self'; object-src 'none'",
+            )
+        if is_prod:
+            response.headers.setdefault(
+                "Strict-Transport-Security",
+                "max-age=31536000; includeSubDomains",
+            )
+        return response
+
     app.state.affiliate_converter = AffiliateConverter(settings)
     app.state.memory_dedup_cache = MemoryDedupCache(max_size=settings.memory_dedup_cache_size)
 
