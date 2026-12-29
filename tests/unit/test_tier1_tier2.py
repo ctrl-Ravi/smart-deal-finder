@@ -49,6 +49,34 @@ def test_link_amazon_recognized_as_amazon_shortener():
     assert is_shortener_url("https://link.amazon/B0761Tzwj") is True
     assert is_shortener_url("https://amzn.asia/d/abc123") is True
     assert is_shortener_url("https://myntra.bitIy.in/uk4Zg8i") is True
+    assert is_shortener_url("https://amzlinks.in/B06VAujWC") is True
+    assert is_shortener_url("https://ddime.in/ictQ") is True
+    assert is_shortener_url("https://any-unknown-shortener.xyz/abc") is True
+    assert is_shortener_url("https://www.amazon.in/dp/B0GY8W3MKL") is False
+
+
+@pytest.mark.asyncio
+async def test_resolver_falls_back_to_get_and_stops_on_asin(db_session, test_settings: Settings, monkeypatch):
+    import httpx
+    import respx
+    from app.services.url_resolver import resolve_shortlink_cached
+
+    monkeypatch.setattr("app.services.url_resolver.is_safe_public_url", lambda _u: True)
+    with respx.mock:
+        respx.head("https://link.amazon/B06VAujWC").mock(return_value=httpx.Response(404))
+        respx.get("https://link.amazon/B06VAujWC").mock(
+            return_value=httpx.Response(302, headers={"location": "https://amzlinks.in/B06VAujWC"})
+        )
+        respx.head("https://amzlinks.in/B06VAujWC").mock(
+            return_value=httpx.Response(
+                302,
+                headers={"location": "https://www.amazon.in/dp/B0GY8W3MKL?tag=dbee-21"},
+            )
+        )
+        resolved = await resolve_shortlink_cached(db_session, "https://link.amazon/B06VAujWC", test_settings)
+        assert resolved is not None
+        assert resolved.merchant_platform == "amazon"
+        assert resolved.external_product_id == "B0GY8W3MKL"
 
 
 @pytest.mark.asyncio

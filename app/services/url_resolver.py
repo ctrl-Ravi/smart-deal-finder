@@ -109,31 +109,43 @@ async def resolve_shortlink_cached(
     client = http_client or httpx.AsyncClient(
         timeout=settings.shortlink_timeout_seconds,
         follow_redirects=False,
-        headers={"User-Agent": "Mozilla/5.0 (compatible; SmartDealFinder/1.0)"},
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
     )
 
     try:
         for _ in range(max(1, settings.shortlink_max_redirects)):
             if not is_safe_public_url(current):
                 break
-            try:
-                resp = await client.head(current)
-                if resp.status_code in (403, 405):
-                    resp = await client.get(current)
-            except httpx.HTTPError:
+            # Stop early as soon as we land on a direct store page with an ASIN/PID (saves 1 hop!)
+            cur_plat = detect_platform(current)
+            if cur_plat in ("amazon", "flipkart") and extract_external_product_id(current, cur_plat):
                 break
 
-            if resp.status_code in (301, 302, 303, 307, 308):
-                loc = resp.headers.get("location")
-                if not loc:
+            loc: str | None = None
+            try:
+                resp = await client.head(current)
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    loc = resp.headers.get("location")
+                else:
+                    # Many shorteners (e.g. link.amazon, amzlinks.in) only redirect on GET
+                    async with client.stream("GET", current) as get_resp:
+                        if get_resp.status_code in (301, 302, 303, 307, 308):
+                            loc = get_resp.headers.get("location")
+            except httpx.HTTPError:
+                try:
+                    async with client.stream("GET", current) as get_resp:
+                        if get_resp.status_code in (301, 302, 303, 307, 308):
+                            loc = get_resp.headers.get("location")
+                except httpx.HTTPError:
                     break
-                nxt = urljoin(current, loc.strip())
-                if not is_safe_public_url(nxt):
-                    logger.warning("Stopped redirect to non-public host: %s", nxt)
-                    break
-                current = nxt
-                continue
-            break
+
+            if not loc:
+                break
+            nxt = urljoin(current, loc.strip())
+            if not is_safe_public_url(nxt):
+                logger.warning("Stopped redirect to non-public host: %s", nxt)
+                break
+            current = nxt
     finally:
         if owns_client:
             await client.aclose()

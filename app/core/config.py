@@ -61,8 +61,8 @@ class Settings(BaseSettings):
 
     # Shortlink Resolver (SSRF-safe, cached in Postgres url_cache)
     enable_shortlink_resolver: bool = True
-    shortlink_timeout_seconds: float = 2.5
-    shortlink_max_redirects: int = 5
+    shortlink_timeout_seconds: float = 6.0
+    shortlink_max_redirects: int = 6
     shortlink_cache_ttl_days: int = 30
 
     # Dedup & Matching
