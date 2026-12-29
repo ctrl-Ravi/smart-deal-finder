@@ -24,7 +24,13 @@ from app.services.dedup import (
 )
 from app.services.forwarder import execute_forward_rules, get_matching_forward_rules
 from app.services.matcher import MatchEvaluation, match_deal_against_wishlists
-from app.services.normalizer import build_dedup_key
+from app.services.normalizer import (
+    build_dedup_key,
+    detect_platform,
+    extract_external_product_id,
+    extract_urls,
+    is_shortener_url,
+)
 from app.services.notifier import dispatch_pending_telegram_notifications, enqueue_notifications
 from app.services.parser import parse_deal_message
 from app.services.url_resolver import resolve_shortlink_cached
@@ -343,7 +349,25 @@ async def process_incoming_deal(
     affiliate_converted = False
 
     if needs_affiliate and not deal.affiliate_converted_at:
-        # GOLDEN RULE: convert ONCE per deal (ALL links in 1 single API call!)
+        # Resolve extra Amazon shortlinks when AMAZON_ASSOCIATE_TAG is set on multi-link Amazon-only posts
+        resolved_asins: dict[str, str] = {}
+        if settings.amazon_associate_tag and deal.raw_text:
+            unique_urls = list(dict.fromkeys(extract_urls(deal.raw_text)))
+            if len(unique_urls) >= 2 and all(detect_platform(u) == "amazon" for u in unique_urls):
+                for u in unique_urls:
+                    if u == deal.raw_url and deal.external_product_id:
+                        resolved_asins[u] = deal.external_product_id
+                        continue
+                    direct_asin = extract_external_product_id(u, "amazon")
+                    if direct_asin:
+                        resolved_asins[u] = direct_asin
+                        continue
+                    if is_shortener_url(u):
+                        res_u = await resolve_shortlink_cached(db, u, settings)
+                        if res_u and res_u.merchant_platform == "amazon" and res_u.external_product_id:
+                            resolved_asins[u] = res_u.external_product_id
+
+        # GOLDEN RULE: convert ONCE per deal (ALL links in 1 single step!)
         t_aff = time.perf_counter()
         conv = await affiliate_converter.convert_deal(
             raw_text=deal.raw_text,
@@ -351,6 +375,7 @@ async def process_incoming_deal(
             platform=deal.merchant_platform,
             canonical_url=deal.canonical_url,
             external_product_id=deal.external_product_id,
+            resolved_asins=resolved_asins or None,
         )
         metrics.record_affiliate_ms((time.perf_counter() - t_aff) * 1000.0)
         deal.affiliate_url = conv.url

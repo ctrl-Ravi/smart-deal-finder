@@ -51,6 +51,33 @@ def test_link_amazon_recognized_as_amazon_shortener():
     assert is_shortener_url("https://myntra.bitIy.in/uk4Zg8i") is True
 
 
+@pytest.mark.asyncio
+async def test_amazon_direct_multi_link_post_tags_all_links(test_settings: Settings):
+    test_settings.amazon_associate_tag = "topdealrank-21"
+    conv = AffiliateConverter(test_settings)
+
+    raw = (
+        "iFFALCON 75\" TV @53,374\nhttps://amzn.to/4AK2fM7\n\n"
+        "iFFALCON 40\" TV @17,990\nhttps://amzn.to/4B5Cirp"
+    )
+    res = await conv.convert_deal(
+        raw_text=raw,
+        raw_url="https://amzn.to/4AK2fM7",
+        platform="amazon",
+        resolved_asins={
+            "https://amzn.to/4AK2fM7": "B0TV75AAAA",
+            "https://amzn.to/4B5Cirp": "B0TV40BBBB",
+        },
+    )
+    assert res.converted is True
+    assert res.provider == "amazon_direct"
+    assert res.url == "https://www.amazon.in/dp/B0TV75AAAA?tag=topdealrank-21"
+    assert res.converted_text is not None
+    assert "https://www.amazon.in/dp/B0TV75AAAA?tag=topdealrank-21" in res.converted_text
+    assert "https://www.amazon.in/dp/B0TV40BBBB?tag=topdealrank-21" in res.converted_text
+    assert "amzn.to" not in res.converted_text
+
+
 def test_worker_heartbeat_surfaces_in_admin_overview(client: TestClient):
     hb = client.post(
         "/api/v1/worker/heartbeat",

@@ -9,7 +9,7 @@ from threading import Lock
 import httpx
 
 from app.core.config import Settings
-from app.services.normalizer import extract_external_product_id, extract_urls
+from app.services.normalizer import detect_platform, extract_external_product_id, extract_urls
 
 logger = logging.getLogger(__name__)
 
@@ -127,41 +127,51 @@ class AffiliateConverter:
         platform: str | None = None,
         canonical_url: str | None = None,
         external_product_id: str | None = None,
+        resolved_asins: dict[str, str] | None = None,
     ) -> AffiliateConversionResult:
         """
-        Convert ALL product/store URLs inside raw_text in ONE single API call
-        (both Affiliaters & EarnKaro natively support multi-link deal text!).
+        Convert ALL product/store URLs inside raw_text in ONE single step:
+          - If AMAZON_ASSOCIATE_TAG is set and ALL URLs resolve to Amazon ASINs (single OR multi-link!),
+            tag every link directly with ?tag=<tag> in <1ms with zero external API calls.
+          - Otherwise send full deal text to Affiliaters/EarnKaro in 1 API call.
         """
         urls = extract_urls(raw_text)
-        primary_url = raw_url or (urls[0] if urls else None)
-        if not primary_url and not urls:
+        unique_urls = list(dict.fromkeys(urls)) if urls else ([raw_url] if raw_url else [])
+        primary_url = raw_url or (unique_urls[0] if unique_urls else None)
+        if not primary_url and not unique_urls:
             return AffiliateConversionResult(url=None, provider="none", converted=False, error="no_url")
 
-        # Tier 1 speed win: instant <1ms direct Amazon Associates tagging ONLY for single-URL Amazon posts
-        if (
-            len(urls) <= 1
-            and (platform or "").lower() == "amazon"
-            and self._settings.amazon_associate_tag
-            and primary_url
-        ):
-            asin = (
-                external_product_id
-                or (extract_external_product_id(canonical_url, "amazon") if canonical_url else None)
-                or extract_external_product_id(primary_url, "amazon")
-            )
-            if asin:
-                tagged = f"https://www.amazon.in/dp/{asin}?tag={self._settings.amazon_associate_tag.strip()}"
-                replaced_text = raw_text.replace(primary_url, tagged) if raw_text else tagged
+        # Tier 1 speed win: instant direct Amazon Associates tagging for single- OR multi-link Amazon posts
+        if self._settings.amazon_associate_tag and unique_urls:
+            tag = self._settings.amazon_associate_tag.strip()
+            direct_map: dict[str, str] = {}
+            for u in unique_urls:
+                asin = (resolved_asins or {}).get(u)
+                if not asin and u == primary_url:
+                    asin = (
+                        external_product_id
+                        or (extract_external_product_id(canonical_url, "amazon") if canonical_url else None)
+                    )
+                if not asin and (detect_platform(u) == "amazon" or (u == primary_url and (platform or "").lower() == "amazon")):
+                    asin = extract_external_product_id(u, "amazon")
+                if asin:
+                    direct_map[u] = f"https://www.amazon.in/dp/{asin}?tag={tag}"
+
+            if len(direct_map) == len(unique_urls):
+                replaced_text = raw_text or ""
+                for orig_u in sorted(direct_map.keys(), key=len, reverse=True):
+                    replaced_text = replaced_text.replace(orig_u, direct_map[orig_u]) if replaced_text else direct_map[orig_u]
+                primary_tagged = direct_map.get(primary_url or "") or next(iter(direct_map.values()))
                 return AffiliateConversionResult(
-                    url=tagged,
+                    url=primary_tagged,
                     provider="amazon_direct",
                     converted=True,
                     error=None,
-                    converted_text=replaced_text,
+                    converted_text=replaced_text or primary_tagged,
                 )
 
         # Send full deal text when multiple links exist so ALL links are converted in 1 call!
-        deal_payload = raw_text if len(urls) >= 2 else (primary_url or raw_text)
+        deal_payload = raw_text if len(unique_urls) >= 2 else (primary_url or raw_text)
         priority = self._settings.priority_for_platform(platform)
         errors: list[str] = []
 
@@ -183,7 +193,7 @@ class AffiliateConverter:
                 if converted_url:
                     final_text = (
                         converted_full
-                        if len(urls) >= 2 and converted_full
+                        if len(unique_urls) >= 2 and converted_full
                         else (raw_text.replace(primary_url, converted_url) if (raw_text and primary_url) else converted_url)
                     )
                     return AffiliateConversionResult(
