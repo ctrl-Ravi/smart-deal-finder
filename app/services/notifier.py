@@ -389,10 +389,16 @@ def format_deal_alert(
         footer_badge = "⚡ <i>Fresh Deal Alert</i>"
     elif item.is_price_drop:
         label = item.wishlist_name or item.product_name
-        footer_badge = f"📉 <i>Price Drop · {html.escape(label)}</i>"
+        footer_badge = (
+            f"📉 <i>Price drop! You are receiving this post because you saved "
+            f"<b>{html.escape(label)}</b> in your wishlist.</i>"
+        )
     else:
         label = item.wishlist_name or item.product_name
-        footer_badge = f"🎯 <i>Wishlist Match · {html.escape(label)}</i>"
+        footer_badge = (
+            f"🎯 <i>You are receiving this post because you saved "
+            f"<b>{html.escape(label)}</b> in your wishlist.</i>"
+        )
 
     body_text = (item.affiliate_text or item.raw_text or item.product_name).strip()
     if replace_rules or blacklist_phrases:

@@ -100,14 +100,14 @@ def _get_pending(token: str, user_id: int) -> dict[str, Any] | None:
         return dict(data)
 
 
-def get_or_create_telegram_user(
+def _get_or_create_telegram_user_with_flag(
     db: Session,
     *,
     telegram_user_id: str,
     username: str | None = None,
     display_name: str | None = None,
     referral_code_from_start: str | None = None,
-) -> User:
+) -> tuple[User, bool]:
     ident = db.execute(
         select(UserIdentity).where(
             UserIdentity.channel_type == "telegram",
@@ -121,7 +121,7 @@ def get_or_create_telegram_user(
         user = db.get(User, ident.user_id)
         if user is not None:
             db.commit()
-            return user
+            return user, False
 
     user = User(display_name=display_name or username or f"User {telegram_user_id}")
     db.add(user)
@@ -140,6 +140,24 @@ def get_or_create_telegram_user(
     db.refresh(user)
     if referral_code_from_start:
         register_pending_referral(db, referrer_code=referral_code_from_start, new_user=user)
+    return user, True
+
+
+def get_or_create_telegram_user(
+    db: Session,
+    *,
+    telegram_user_id: str,
+    username: str | None = None,
+    display_name: str | None = None,
+    referral_code_from_start: str | None = None,
+) -> User:
+    user, _created = _get_or_create_telegram_user_with_flag(
+        db,
+        telegram_user_id=telegram_user_id,
+        username=username,
+        display_name=display_name,
+        referral_code_from_start=referral_code_from_start,
+    )
     return user
 
 
@@ -355,6 +373,22 @@ def _refer_reply(
     return BotReply(text=text, reply_markup=markup, edit_message=edit_message)
 
 
+def _welcome_text(user: User, display_name: str | None = None) -> str:
+    raw_name = (display_name or user.display_name or "there").strip()
+    first_name = html.escape(raw_name.split()[0])
+    return (
+        f"<b>Welcome to TopDealsFinder Wishlist Bot, {first_name}! 👋</b>\n\n"
+        "Stop scrolling dozens of deal channels — tell me what you want and I'll alert you "
+        "the moment a matching deal drops from Amazon, Flipkart, Myntra &amp; more!\n\n"
+        "<b>How to get started:</b>\n"
+        "• Type any product directly (e.g. <code>iPhone 16 under 45000</code> or <code>Samsung SSD 1TB</code>)\n"
+        "• Tap <b>➕ Add Wishlist</b> or use <code>/add Product | MaxPrice</code>\n"
+        "• Turn on <b>🔥 All Unique Deals</b> to receive every fresh loot deal\n"
+        "• Share your link in <b>🎁 Refer &amp; Earn</b> to unlock extra daily deal boosts\n\n"
+        "Tap a button below to start! 🎯"
+    )
+
+
 def _menu_text(user: User) -> str:
     all_status = "<b>ON</b> (receiving every unique deal)" if user.receive_all_deals else "<b>OFF</b>"
     alert_status = "<b>Paused</b>" if user.notifications_paused else "<b>Active</b>"
@@ -448,7 +482,7 @@ def handle_wishlist_bot_message(
         if p0[0].split("@")[0].lower() == "/start" and len(p0) > 1:
             start_ref_code = extract_referral_code_from_start(p0[1])
 
-    user = get_or_create_telegram_user(
+    user, is_new_user = _get_or_create_telegram_user_with_flag(
         db,
         telegram_user_id=telegram_user_id,
         username=username,
@@ -466,6 +500,12 @@ def handle_wishlist_bot_message(
         parts = stripped.split(maxsplit=1)
         cmd = parts[0].split("@")[0].lower()
         args = parts[1].strip() if len(parts) > 1 else ""
+
+        if cmd == "/start" and is_new_user:
+            return BotReply(
+                text=_welcome_text(user, display_name),
+                reply_markup=build_main_menu_markup(user),
+            )
 
         if cmd in ("/start", "/menu"):
             return BotReply(text=_menu_text(user), reply_markup=build_main_menu_markup(user))

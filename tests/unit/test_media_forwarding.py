@@ -42,7 +42,9 @@ def test_format_deal_alert_preserves_original_text_and_swaps_affiliate_link():
     )
     rendered = format_deal_alert(item, max_length=1024)
     assert rendered.startswith("🛍️ Tata Grand Coffee 200g")
-    assert rendered.endswith("🎯 <i>Wishlist Match · coffee</i>")
+    assert rendered.endswith(
+        "🎯 <i>You are receiving this post because you saved <b>coffee</b> in your wishlist.</i>"
+    )
     assert "Tata Grand Coffee 200g at ₹317." in rendered
     assert "Loot Deals!" in rendered
     assert "https://www.amazon.in/dp/B0COFFEE?tag=topdeal035-21" in rendered

@@ -205,3 +205,25 @@ def test_global_wishlist_bot_replace_and_blacklist_filters(client):
         assert "@Apnabudgetdeals" not in sent_text
         assert "Loot Deals sirf" not in sent_text
         assert "Join @TopDealsFinders" in sent_text
+
+
+def test_new_user_start_gets_welcome_message_and_returning_gets_menu(db_session):
+    clear_bot_state()
+    first = handle_wishlist_bot_message(
+        db_session,
+        telegram_user_id="777888",
+        username="neha",
+        display_name="Neha Sharma",
+        text="/start",
+    )
+    assert "Welcome to TopDealsFinder Wishlist Bot, Neha!" in first.text
+    assert first.reply_markup is not None
+
+    second = handle_wishlist_bot_message(
+        db_session,
+        telegram_user_id="777888",
+        username="neha",
+        display_name="Neha Sharma",
+        text="/start",
+    )
+    assert "Smart Deal Finder Menu" in second.text
