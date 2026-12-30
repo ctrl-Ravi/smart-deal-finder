@@ -17,6 +17,12 @@ from app.db.base import utcnow
 from app.db.models import Deal, ForwardLog, ForwardRule
 from app.services.affiliate import AffiliateConverter, verify_links_converted
 from app.services.normalizer import extract_urls
+from app.services.tg_format import (
+    apply_promo_filters_html,
+    strip_html_tags,
+    swap_urls_in_html,
+    truncate_html,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -192,42 +198,59 @@ def format_forwarded_text(
     converted_url_override: str | None = None,
     max_length: int = 4096,
 ) -> str:
-    """Format exact original deal text with promo cleanup, header/footer, and affiliate URL swap."""
-    if rule.apply_affiliate:
-        source_body = (
-            converted_text_override
-            if converted_text_override is not None
-            else (deal.affiliate_text or deal.raw_text or deal.product_name)
-        )
-    else:
-        source_body = deal.raw_text or deal.product_name
-
-    body = source_body.strip()
-    body = apply_promo_filters(body, rule.blacklist_phrases, rule.replace_rules)
-
+    """Format exact original deal text (preserving Telegram HTML formatting when available) with promo cleanup, header/footer, and affiliate URL swap."""
     eff_url = converted_url_override if converted_url_override is not None else deal.affiliate_url
-    if (
-        rule.apply_affiliate
-        and converted_text_override is None
-        and not deal.affiliate_text
-        and deal.raw_url
-        and eff_url
-        and eff_url != deal.raw_url
-    ):
-        body = body.replace(deal.raw_url, eff_url)
+    conv_text = converted_text_override if converted_text_override is not None else deal.affiliate_text
+
+    body_html: str | None = None
+    if deal.raw_html:
+        if rule.apply_affiliate:
+            swapped = swap_urls_in_html(
+                deal.raw_html,
+                raw_text=deal.raw_text or "",
+                converted_text=conv_text,
+                raw_url=deal.raw_url,
+                affiliate_url=eff_url,
+            )
+            if swapped is not None:
+                body_html = apply_promo_filters_html(swapped, rule.blacklist_phrases, rule.replace_rules)
+        else:
+            body_html = apply_promo_filters_html(deal.raw_html, rule.blacklist_phrases, rule.replace_rules)
+
+    if body_html is None:
+        if rule.apply_affiliate:
+            source_body = (
+                converted_text_override
+                if converted_text_override is not None
+                else (deal.affiliate_text or deal.raw_text or deal.product_name)
+            )
+        else:
+            source_body = deal.raw_text or deal.product_name
+
+        body = source_body.strip()
+        body = apply_promo_filters(body, rule.blacklist_phrases, rule.replace_rules)
+
+        if (
+            rule.apply_affiliate
+            and converted_text_override is None
+            and not deal.affiliate_text
+            and deal.raw_url
+            and eff_url
+            and eff_url != deal.raw_url
+        ):
+            body = body.replace(deal.raw_url, eff_url)
+        body_html = html.escape(body) if body else ""
 
     parts: list[str] = []
     if rule.header_text and rule.header_text.strip():
         parts.append(html.escape(rule.header_text.strip()))
-    if body:
-        parts.append(html.escape(body))
+    if body_html:
+        parts.append(body_html)
     if rule.footer_text and rule.footer_text.strip():
         parts.append(html.escape(rule.footer_text.strip()))
 
     full = "\n\n".join(parts)
-    if len(full) <= max_length:
-        return full
-    return full[: max(40, max_length - 1)] + "…"
+    return truncate_html(full, max_length)
 
 
 async def _send_to_channel(
@@ -275,6 +298,31 @@ async def _send_to_channel(
                     photos = (resp.json().get("result") or {}).get("photo") or []
                     if photos and photos[-1].get("file_id"):
                         learned_fid = str(photos[-1]["file_id"])
+            elif resp is not None and resp.status_code == 400 and "parse entities" in resp.text.lower():
+                # 1-time plain-text photo fallback so a rare HTML entity quirk never drops formatting photo
+                plain_cap = strip_html_tags(caption_html)[:1024]
+                if image_file_id:
+                    resp = await client.post(
+                        photo_url,
+                        json={
+                            "chat_id": destination_chat_id,
+                            "photo": image_file_id,
+                            "caption": plain_cap,
+                        },
+                    )
+                elif cached_bytes:
+                    resp = await client.post(
+                        photo_url,
+                        data={"chat_id": destination_chat_id, "caption": plain_cap},
+                        files={"photo": (f"deal_{deal_id or 0}.jpg", cached_bytes, "image/jpeg")},
+                    )
+                if resp is not None and resp.status_code == 200:
+                    if not learned_fid:
+                        photos = (resp.json().get("result") or {}).get("photo") or []
+                        if photos and photos[-1].get("file_id"):
+                            learned_fid = str(photos[-1]["file_id"])
+                else:
+                    resp = None
             elif resp is not None:
                 logger.warning("sendPhoto HTTP %s -> %s; falling back to text", resp.status_code, resp.text[:140])
                 resp = None
@@ -293,6 +341,15 @@ async def _send_to_channel(
                     "disable_web_page_preview": True,
                 },
             )
+            if resp.status_code == 400 and "parse entities" in resp.text.lower():
+                resp = await client.post(
+                    msg_url,
+                    json={
+                        "chat_id": destination_chat_id,
+                        "text": strip_html_tags(text_html)[:4096],
+                        "disable_web_page_preview": True,
+                    },
+                )
         except httpx.HTTPError as exc:
             return False, learned_fid, f"http_error:{type(exc).__name__}"
 

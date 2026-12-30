@@ -39,6 +39,7 @@ from app.services.url_resolver import resolve_shortlink_cached
 @dataclass
 class DealIngestionInput:
     raw_text: str
+    raw_html: str | None = None
     source_id: int | None = None
     source_type: str | None = None
     source_identifier: str | None = None
@@ -264,6 +265,7 @@ async def process_incoming_deal(
         source_chat_id=payload.source_chat_id,
         source_message_id=payload.source_message_id,
         raw_text=parsed.raw_text,
+        raw_html=payload.raw_html,
         raw_hash=parsed.raw_hash,
         product_name=parsed.product_name,
         normalized_title=parsed.normalized_title,

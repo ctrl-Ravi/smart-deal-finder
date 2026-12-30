@@ -21,6 +21,7 @@ from app.services.telegram import (
     handle_wishlist_callback,
     send_wishlist_reply,
 )
+from app.services.tg_format import append_missing_urls_html, entities_to_html
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
@@ -100,6 +101,9 @@ async def listener_webhook(
         if ent.get("type") == "text_link" and ent.get("url") and str(ent["url"]) not in text
     ]
     full_text = text if not extra_urls else f"{text}\n" + "\n".join(extra_urls)
+    raw_html = entities_to_html(text, entities)
+    if raw_html:
+        raw_html = append_missing_urls_html(raw_html, full_text)
 
     source_identifier, source_name = _extract_forward_source_info(msg)
     posted_ts = msg.get("date")
@@ -131,6 +135,7 @@ async def listener_webhook(
         db,
         DealIngestionInput(
             raw_text=full_text,
+            raw_html=raw_html,
             source_type="telegram_forward",
             source_identifier=source_identifier,
             source_name=source_name,

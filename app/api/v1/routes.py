@@ -380,6 +380,7 @@ async def ingest_deal(
         db,
         DealIngestionInput(
             raw_text=body.raw_text,
+            raw_html=body.raw_html,
             source_id=body.source_id,
             source_type=body.source_type,
             source_identifier=body.source_identifier,

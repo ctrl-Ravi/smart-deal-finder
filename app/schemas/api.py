@@ -134,6 +134,7 @@ class WishlistResponse(BaseModel):
 
 class DealIngestRequest(BaseModel):
     raw_text: str = Field(min_length=1)
+    raw_html: str | None = None
     source_id: int | None = None
     source_type: str | None = None
     source_identifier: str | None = None

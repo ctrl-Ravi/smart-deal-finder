@@ -119,6 +119,7 @@ def extract_full_message_text(text: str, entities: list[Any] | None) -> str:
 def build_ingest_payload(
     *,
     raw_text: str,
+    raw_html: str | None = None,
     chat_id: int | str,
     chat_title: str,
     message_id: int | str,
@@ -129,7 +130,7 @@ def build_ingest_payload(
     ts = posted_at or datetime.now(timezone.utc)
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=timezone.utc)
-    return {
+    payload: dict[str, Any] = {
         "raw_text": raw_text,
         "source_type": "telegram_userbot",
         "source_identifier": cid,
@@ -138,6 +139,9 @@ def build_ingest_payload(
         "source_message_id": str(message_id),
         "posted_at": ts.isoformat(),
     }
+    if raw_html:
+        payload["raw_html"] = raw_html
+    return payload
 
 
 def is_expired_edit(text: str) -> bool:
@@ -345,11 +349,18 @@ async def _run_forwarder(cfg: dict[str, Any]) -> None:
                 return
             logger.info("Catch-up replaying %d missed message(s) from %s (after #%d)", len(missed), chat_title, min_id)
             for msg in missed:
-                full_text = extract_full_message_text(msg.raw_text or "", msg.entities)
+                plain_raw = msg.raw_text or ""
+                full_text = extract_full_message_text(plain_raw, msg.entities)
                 if not full_text:
                     continue
+                from app.services.tg_format import append_missing_urls_html, entities_to_html
+
+                raw_html = entities_to_html(plain_raw, msg.entities)
+                if raw_html:
+                    raw_html = append_missing_urls_html(raw_html, full_text)
                 payload = build_ingest_payload(
                     raw_text=full_text,
+                    raw_html=raw_html,
                     chat_id=chat_id_str,
                     chat_title=chat_title,
                     message_id=msg.id,
@@ -515,8 +526,14 @@ async def _run_forwarder(cfg: dict[str, Any]) -> None:
 
         chat = await event.get_chat()
         chat_title = getattr(chat, "title", None) or getattr(chat, "username", None) or active_chat_ids.get(chat_id, chat_id)
+        from app.services.tg_format import append_missing_urls_html, entities_to_html
+
+        raw_html = entities_to_html(msg.raw_text or "", msg.entities)
+        if raw_html:
+            raw_html = append_missing_urls_html(raw_html, full_text)
         payload = build_ingest_payload(
             raw_text=full_text,
+            raw_html=raw_html,
             chat_id=chat_id,
             chat_title=str(chat_title),
             message_id=msg.id,

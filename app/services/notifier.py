@@ -28,6 +28,12 @@ from app.services.referrals import (
     get_active_referral_boost_map,
     load_cap_settings,
 )
+from app.services.tg_format import (
+    apply_promo_filters_html,
+    strip_html_tags,
+    swap_urls_in_html,
+    truncate_html,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +63,7 @@ class ClaimedNotification:
     max_price: Decimal | None
     match_score: Decimal
     match_reason: str | None
+    raw_html: str | None = None
     is_lowest_30d: bool = False
 
 
@@ -375,6 +382,7 @@ def claim_notifications(
                 max_price=wishlist.max_price if wishlist else None,
                 match_score=row.match_score,
                 match_reason=row.match_reason,
+                raw_html=deal.raw_html,
                 is_lowest_30d=deal.id in lowest_30d_deal_ids,
             )
         )
@@ -475,13 +483,30 @@ def format_deal_alert(
             f"<b>{html.escape(label)}</b> in your wishlist.</i>"
         )
 
-    body_text = (item.affiliate_text or item.raw_text or item.product_name).strip()
-    if replace_rules or blacklist_phrases:
-        body_text = apply_promo_filters(body_text, blacklist_phrases, replace_rules)
-    if not item.affiliate_text and item.raw_url and item.url and item.url != item.raw_url:
-        body_text = body_text.replace(item.raw_url, item.url)
+    escaped_body: str | None = None
+    if item.raw_html:
+        swapped = swap_urls_in_html(
+            item.raw_html,
+            raw_text=item.raw_text or "",
+            converted_text=item.affiliate_text,
+            raw_url=item.raw_url,
+            affiliate_url=item.url,
+        )
+        if swapped is not None:
+            escaped_body = (
+                apply_promo_filters_html(swapped, blacklist_phrases, replace_rules)
+                if (replace_rules or blacklist_phrases)
+                else swapped
+            )
 
-    escaped_body = html.escape(body_text)
+    if escaped_body is None:
+        body_text = (item.affiliate_text or item.raw_text or item.product_name).strip()
+        if replace_rules or blacklist_phrases:
+            body_text = apply_promo_filters(body_text, blacklist_phrases, replace_rules)
+        if not item.affiliate_text and item.raw_url and item.url and item.url != item.raw_url:
+            body_text = body_text.replace(item.raw_url, item.url)
+        escaped_body = html.escape(body_text)
+
     if footer_text:
         escaped_body = f"{escaped_body}\n\n{html.escape(footer_text)}"
     if item.is_lowest_30d:
@@ -490,8 +515,8 @@ def format_deal_alert(
     full = f"{escaped_body}\n\n{footer_badge}"
     if len(full) <= max_length:
         return full
-    available = max(40, max_length - len(footer_badge) - 5)
-    return f"{escaped_body[:available]}…\n\n{footer_badge}"
+    available = max(40, max_length - len(footer_badge) - 2)
+    return f"{truncate_html(escaped_body, available)}\n\n{footer_badge}"
 
 
 async def dispatch_pending_telegram_notifications(
@@ -628,6 +653,46 @@ async def dispatch_pending_telegram_notifications(
                                 logger.warning("sendPhoto upload error deal=%s: %s", item.deal_id, exc)
                                 resp = None
 
+                    if resp is not None and resp.status_code == 400 and "parse entities" in resp.text.lower():
+                        plain_cap = strip_html_tags(
+                            format_deal_alert(
+                                item,
+                                max_length=1024,
+                                replace_rules=repl_rules,
+                                blacklist_phrases=bl_phrases,
+                                footer_text=wl_footer,
+                            )
+                        )[:1024]
+                        fid_retry = file_id_by_deal.get(item.deal_id)
+                        if fid_retry:
+                            payload_plain: dict[str, object] = {
+                                "chat_id": item.recipient_external_id,
+                                "photo": fid_retry,
+                                "caption": plain_cap,
+                            }
+                            if reply_markup is not None:
+                                payload_plain["reply_markup"] = reply_markup
+                            resp = await client.post(photo_url, json=payload_plain)
+                        else:
+                            photo_bytes_retry = _get_photo_bytes(item)
+                            if photo_bytes_retry:
+                                form_plain: dict[str, str] = {
+                                    "chat_id": item.recipient_external_id,
+                                    "caption": plain_cap,
+                                }
+                                if reply_markup is not None:
+                                    form_plain["reply_markup"] = _json.dumps(reply_markup)
+                                resp = await client.post(
+                                    photo_url,
+                                    data=form_plain,
+                                    files={"photo": (f"deal_{item.deal_id}.jpg", photo_bytes_retry, "image/jpeg")},
+                                )
+                                if resp.status_code == 200:
+                                    photos = (resp.json().get("result") or {}).get("photo") or []
+                                    if photos and photos[-1].get("file_id"):
+                                        learned_file_id = str(photos[-1]["file_id"])
+                                        file_id_by_deal[item.deal_id] = learned_file_id
+
                     if resp is not None and resp.status_code != 200:
                         logger.warning(
                             "sendPhoto returned HTTP %s for deal=%s; falling back to sendMessage",
@@ -637,15 +702,16 @@ async def dispatch_pending_telegram_notifications(
                         resp = None
 
             if resp is None:
+                alert_html = format_deal_alert(
+                    item,
+                    max_length=4096,
+                    replace_rules=repl_rules,
+                    blacklist_phrases=bl_phrases,
+                    footer_text=wl_footer,
+                )
                 payload: dict[str, object] = {
                     "chat_id": item.recipient_external_id,
-                    "text": format_deal_alert(
-                        item,
-                        max_length=4096,
-                        replace_rules=repl_rules,
-                        blacklist_phrases=bl_phrases,
-                        footer_text=wl_footer,
-                    ),
+                    "text": alert_html,
                     "parse_mode": "HTML",
                     "disable_web_page_preview": True,
                 }
@@ -653,6 +719,15 @@ async def dispatch_pending_telegram_notifications(
                     payload["reply_markup"] = reply_markup
                 try:
                     resp = await client.post(msg_url, json=payload)
+                    if resp.status_code == 400 and "parse entities" in resp.text.lower():
+                        plain_payload: dict[str, object] = {
+                            "chat_id": item.recipient_external_id,
+                            "text": strip_html_tags(alert_html)[:4096],
+                            "disable_web_page_preview": True,
+                        }
+                        if reply_markup is not None:
+                            plain_payload["reply_markup"] = reply_markup
+                        resp = await client.post(msg_url, json=plain_payload)
                 except httpx.HTTPError as exc:
                     return item, "retry", f"http_error:{type(exc).__name__}", None, False, learned_file_id
 

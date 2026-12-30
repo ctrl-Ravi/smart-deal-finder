@@ -130,6 +130,7 @@ class Deal(Base):
     source_message_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     raw_text: Mapped[str] = mapped_column(Text, nullable=False)
+    raw_html: Mapped[str | None] = mapped_column(Text, nullable=True)
     raw_hash: Mapped[str] = mapped_column(String(64), nullable=False)
 
     product_name: Mapped[str] = mapped_column(String(300), nullable=False)
