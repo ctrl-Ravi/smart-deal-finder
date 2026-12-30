@@ -227,3 +227,43 @@ def test_new_user_start_gets_welcome_message_and_returning_gets_menu(db_session)
         text="/start",
     )
     assert "Smart Deal Finder Menu" in second.text
+
+
+def test_all_unique_deals_skips_unconverted_link_on_wishlist_bot(client, test_settings):
+    import httpx
+    import respx
+
+    test_settings.enable_shortlink_resolver = False
+    admin_h = {"X-API-Key": "test-admin-key"}
+    u = client.post(
+        "/api/v1/users",
+        headers={"X-API-Key": "test-bot-key"},
+        json={"display_name": "K", "channel_type": "telegram", "external_id": "88991"},
+    ).json()
+    client.patch(
+        f"/api/v1/users/{u['id']}/preferences",
+        headers=admin_h,
+        json={"receive_all_deals": True},
+    )
+
+    with respx.mock:
+        respx.post("https://ekaro-api.affiliaters.in/api/converter/public").mock(
+            return_value=httpx.Response(400, json={"error": 1, "message": "not available"})
+        )
+        respx.post("https://app-api.affiliaters.in/api/converter/public").mock(
+            return_value=httpx.Response(400, json={"error": 1, "message": "not available"})
+        )
+        res = client.post(
+            "/api/v1/ingest/deals",
+            headers={"X-API-Key": "test-ingest-key"},
+            json={
+                "raw_text": "Klook Year End Sale starting at ₹999\nGrab deal : https://ddime.in/icAh",
+                "dispatch_now": True,
+            },
+        )
+    assert res.status_code == 200
+    notifs = client.get("/api/v1/notifications", headers=admin_h).json()
+    user_notifs = [n for n in notifs if n["user_id"] == u["id"]]
+    assert len(user_notifs) == 1
+    assert user_notifs[0]["status"] == "skipped"
+    assert "unconverted_link" in (user_notifs[0]["error_message"] or "")

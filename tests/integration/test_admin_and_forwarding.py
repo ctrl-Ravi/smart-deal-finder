@@ -139,7 +139,11 @@ def test_forward_rule_routes_multiple_sources_with_optional_affiliate_and_photo(
     assert by_name["Raw Mirror"]["forwarded_count"] == 1
 
 
-def test_user_daily_alert_limit_unlimited_default_and_cap_toggle(client: TestClient):
+@respx.mock
+def test_user_daily_alert_limit_unlimited_default_and_cap_toggle(client: TestClient, test_settings: Settings):
+    respx.post(test_settings.earnkaro_endpoint).mock(
+        return_value=httpx.Response(200, json={"success": 1, "data": "https://ekaro.in/CAPTEST"})
+    )
     user = client.post(
         "/api/v1/users",
         headers=BOT_HEADERS,

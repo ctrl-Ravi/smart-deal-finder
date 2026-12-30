@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.db.base import utcnow
 from app.db.models import AppSetting, Deal, Notification, User, UserIdentity, Wishlist
+from app.services.affiliate import verify_links_converted
 from app.services.forwarder import apply_promo_filters
 from app.services.matcher import MatchEvaluation
 from app.services.referrals import (
@@ -138,6 +139,23 @@ def enqueue_notifications(
                 .all()
             )
 
+    # Require verified converted links for All Unique Deals alerts (never send raw ddime.in/unconverted links!)
+    all_deals_conv_ok = True
+    all_deals_conv_reason: str | None = None
+    if any(m.match_reason == "all_unique_deals_mode" for m in matches):
+        conv_text = deal.affiliate_text or (
+            (deal.raw_text or "").replace(deal.raw_url, deal.affiliate_url)
+            if (deal.raw_url and deal.affiliate_url and deal.affiliate_url != deal.raw_url)
+            else ""
+        )
+        all_deals_conv_ok, all_deals_conv_reason = verify_links_converted(
+            deal.raw_text or "",
+            conv_text,
+            provider=deal.affiliate_provider,
+            converted=bool(deal.affiliate_provider and deal.affiliate_provider != "none"),
+            platform=deal.merchant_platform,
+        )
+
     rows: list[dict[str, object]] = []
     for match in matches:
         if match.user_id in already_notified_users:
@@ -150,6 +168,11 @@ def enqueue_notifications(
 
         status = "pending"
         error_message = None
+
+        # Skip unconverted/unchanged links for All Unique Deals mode (personal wishlists still deliver!)
+        if match.match_reason == "all_unique_deals_mode" and not all_deals_conv_ok:
+            status = "skipped"
+            error_message = f"unconverted_link:{all_deals_conv_reason}"
 
         # Quiet hours check (simple UTC hour check; skip alert politely)
         if user.quiet_start_hour is not None and user.quiet_end_hour is not None:
