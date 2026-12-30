@@ -193,3 +193,99 @@ def test_duplicate_with_photo_upgrades_text_only_original_once_and_reuses_affili
     assert r3["status"] == "duplicate"
     assert photo_route.call_count == 1
     assert ek_route.call_count == 1
+
+
+@respx.mock
+def test_photo_upgrade_blocked_when_same_title_already_sent_with_photo(
+    client: TestClient,
+    test_settings: Settings,
+    tmp_path: Path,
+):
+    """Reproduces the GAP Clothing x4 bug: different shortlinks + intermediate text-only duplicate."""
+    test_settings.media_dir = str(tmp_path)
+    test_settings.auto_dispatch_notifications = True
+    test_settings.enable_shortlink_resolver = False
+
+    user = client.post(
+        "/api/v1/users",
+        headers={"X-API-Key": "test-bot-key"},
+        json={"display_name": "AllUser", "channel_type": "telegram", "external_id": "9911"},
+    ).json()
+    client.patch(
+        f"/api/v1/users/{user['id']}/preferences",
+        headers={"X-API-Key": "test-admin-key"},
+        json={"receive_all_deals": True},
+    )
+
+    respx.post(test_settings.earnkaro_endpoint).mock(
+        return_value=httpx.Response(200, json={"success": 1, "data": "https://myntr.it/GAPOUT"})
+    )
+    photo_route = respx.post(f"https://api.telegram.org/bot{test_settings.wishlist_bot_token}/sendPhoto").mock(
+        return_value=httpx.Response(200, json={"ok": True, "result": {"photo": [{"file_id": "FID_GAP"}]}})
+    )
+    fake_b64 = base64.b64encode(b"\xff\xd8\xff\xe0" + b"9" * 24).decode("ascii")
+
+    # 1. Original deal WITH photo (myntra.bitIy.in)
+    r1 = client.post(
+        "/api/v1/ingest/deals",
+        headers={"X-API-Key": "test-ingest-key"},
+        json={
+            "raw_text": "Myntra : Upto 70% Off On GAP Clothing + Extra 10% Off.\nhttps://myntra.bitIy.in/bEajgvL",
+            "source_chat_id": "-10010",
+            "source_message_id": "1",
+            "image_base64": fake_b64,
+        },
+    ).json()
+    assert r1["status"] == "matched"
+    assert photo_route.call_count == 1
+
+    # 2. Text-only duplicate with DIFFERENT shortlink (mynt.ro)
+    client.post(
+        "/api/v1/ingest/deals",
+        headers={"X-API-Key": "test-ingest-key"},
+        json={
+            "raw_text": "Myntra : Upto 70% Off On GAP Clothing + Extra 10% Off.\nhttps://mynt.ro/xhkDxFL3",
+            "source_chat_id": "-10011",
+            "source_message_id": "2",
+        },
+    )
+
+    # 3. Third copy WITH photo & DIFFERENT shortlink (myntr.in) -> MUST stay duplicate, NO 2nd sendPhoto!
+    r3 = client.post(
+        "/api/v1/ingest/deals",
+        headers={"X-API-Key": "test-ingest-key"},
+        json={
+            "raw_text": "Myntra : Upto 70% Off On GAP Clothing + Extra 10% Off.\nhttps://myntr.in/aNprfq",
+            "source_chat_id": "-10012",
+            "source_message_id": "3",
+            "image_base64": fake_b64,
+        },
+    ).json()
+    assert r3["status"] == "duplicate"
+    assert photo_route.call_count == 1
+
+
+def test_claim_notifications_respects_min_age_seconds(db_session):
+    from app.db.models import Deal, Notification, User, UserIdentity
+    from app.services.notifier import claim_notifications
+
+    u = User(display_name="AgeTest")
+    db_session.add(u)
+    db_session.flush()
+    db_session.add(UserIdentity(user_id=u.id, channel_type="telegram", external_id="4411", is_reachable=True))
+    d = Deal(
+        raw_text="Jacket https://fktr.in/abc",
+        raw_hash="h_age_1",
+        product_name="Jacket",
+        normalized_title="jacket",
+        dedup_key="title:any:age1",
+    )
+    db_session.add(d)
+    db_session.flush()
+    db_session.add(Notification(user_id=u.id, deal_id=d.id, channel_type="telegram", dedup_key=d.dedup_key, status="pending"))
+    db_session.commit()
+
+    # Sweeper (min_age_seconds=25) must NOT steal a brand-new row!
+    assert claim_notifications(db_session, min_age_seconds=25) == []
+    # Immediate ingest task (min_age_seconds=0) claims it with inline photo bytes!
+    assert len(claim_notifications(db_session, min_age_seconds=0)) == 1

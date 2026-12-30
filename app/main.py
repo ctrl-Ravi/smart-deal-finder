@@ -34,7 +34,9 @@ async def _outbox_sweeper_loop(settings: Settings) -> None:
                 def _run_sweep() -> dict[str, int]:
                     session_factory = get_session_factory()
                     with session_factory() as db:
-                        return asyncio.run(dispatch_pending_telegram_notifications(db, settings))
+                        return asyncio.run(
+                            dispatch_pending_telegram_notifications(db, settings, min_age_seconds=25)
+                        )
 
                 stats = await asyncio.to_thread(_run_sweep)
                 if stats.get("claimed"):

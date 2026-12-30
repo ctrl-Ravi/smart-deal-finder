@@ -203,10 +203,10 @@ async def process_incoming_deal(
     dedup = evaluate_deal_dedup(db, parsed, settings, memory_cache=memory_cache)
 
     # Smart Photo-Upgrade Exception:
-    # If the original deal had NO photo yet, and this duplicate brings a real photo
-    # at the same (or lower) price, allow ONE photo delivery reusing cached affiliate links!
-    # Check media_type != "photo" AND atomic memory claim so two simultaneous photos never double-send!
+    # If NO deal in the last dedup_window_hours with the same dedup_key OR normalized_title
+    # has a photo yet, allow AT MOST ONE photo delivery reusing cached affiliate links!
     photo_upgrade_of: Deal | None = None
+    clean_norm_cur = (parsed.normalized_title or "").strip(" .,:;!?-–—|")
     if dedup.is_duplicate and payload.image_bytes and dedup.duplicate_of_id is not None:
         orig_deal = db.get(Deal, dedup.duplicate_of_id)
         if (
@@ -215,17 +215,46 @@ async def process_incoming_deal(
             and not orig_deal.wishlist_photo_file_id
             and not orig_deal.image_path
         ):
+            from datetime import timedelta as _td
+            from sqlalchemy import or_ as _or
+
+            photo_cutoff = utcnow() - _td(hours=settings.dedup_window_hours)
+            conds = [Deal.dedup_key == parsed.dedup_key] if parsed.dedup_key else []
+            if clean_norm_cur and len(clean_norm_cur) >= 8:
+                conds.append(Deal.normalized_title.in_([parsed.normalized_title, clean_norm_cur]))
+            any_photo_exists = None
+            if conds:
+                any_photo_exists = db.execute(
+                    select(Deal.id)
+                    .where(
+                        Deal.created_at >= photo_cutoff,
+                        _or(*conds),
+                        _or(
+                            Deal.media_type == "photo",
+                            Deal.wishlist_photo_file_id.is_not(None),
+                            Deal.image_path.is_not(None),
+                        ),
+                    )
+                    .limit(1)
+                ).scalar_one_or_none()
+
             price_ok = (
                 parsed.price is None
                 or orig_deal.price is None
                 or parsed.price <= orig_deal.price
             )
+            title_claim_key = f"title:{clean_norm_cur}" if (clean_norm_cur and len(clean_norm_cur) >= 8) else None
             claimed_photo = (
                 memory_cache.try_claim_photo(parsed.dedup_key, settings.dedup_window_hours)
+                and (
+                    memory_cache.try_claim_photo(title_claim_key, settings.dedup_window_hours)
+                    if title_claim_key
+                    else True
+                )
                 if memory_cache is not None
                 else True
             )
-            if price_ok and claimed_photo:
+            if any_photo_exists is None and price_ok and claimed_photo:
                 photo_upgrade_of = orig_deal
                 # Mark immediately BEFORE commit/dispatch so concurrent requests cannot race a 2nd photo!
                 orig_deal.media_type = "photo"
@@ -296,6 +325,8 @@ async def process_incoming_deal(
         memory_cache.remember_raw_hash(parsed.raw_hash)
         if payload.image_bytes and not dedup.is_duplicate:
             memory_cache.try_claim_photo(parsed.dedup_key, settings.dedup_window_hours)
+            if clean_norm_cur and len(clean_norm_cur) >= 8:
+                memory_cache.try_claim_photo(f"title:{clean_norm_cur}", settings.dedup_window_hours)
 
     # Stop early on duplicate or expired deals (ZERO matcher / EarnKaro / Affiliaters calls!)
     if parsed.is_expired:
@@ -428,30 +459,35 @@ async def process_incoming_deal(
 
     orig_upgrade_id = photo_upgrade_of.id if photo_upgrade_of is not None else None
 
-    # Non-blocking fast ingest mode (returns HTTP 200 immediately while Telegram sends in background!)
+    # Non-blocking fast ingest mode (returns HTTP 200 immediately while BOTH Telegram bots send in parallel!)
     if settings.fast_ingest_mode and dispatch_now is None and (forward_rules or (enqueued > 0 and should_dispatch)):
         deal_id_bg = deal.id
         rule_ids_bg = [r.id for r in forward_rules]
 
-        async def _bg_deliver() -> None:
+        async def _send_forward_bg() -> None:
             session_factory = get_session_factory()
-            with session_factory() as bg_db:
-                bg_deal = bg_db.get(Deal, deal_id_bg)
+            with session_factory() as fwd_db:
+                bg_deal = fwd_db.get(Deal, deal_id_bg)
                 if bg_deal is None:
                     return
-                if rule_ids_bg and settings.listener_bot_token:
-                    from app.db.models import ForwardRule
+                from app.db.models import ForwardRule
 
-                    bg_rules = list(
-                        bg_db.execute(select(ForwardRule).where(ForwardRule.id.in_(rule_ids_bg))).scalars().all()
-                    )
-                    await execute_forward_rules(bg_db, settings, bg_deal, bg_rules, image_bytes=inline_bytes)
-                if enqueued > 0 and should_dispatch and settings.wishlist_bot_token:
-                    inline_imgs = {bg_deal.id: inline_bytes} if inline_bytes else None
-                    await dispatch_pending_telegram_notifications(bg_db, settings, inline_images=inline_imgs)
-                    _mirror_photo_file_id_to_original(bg_db, deal_id_bg, orig_upgrade_id)
+                bg_rules = list(
+                    fwd_db.execute(select(ForwardRule).where(ForwardRule.id.in_(rule_ids_bg))).scalars().all()
+                )
+                await execute_forward_rules(fwd_db, settings, bg_deal, bg_rules, image_bytes=inline_bytes)
 
-        asyncio.create_task(_bg_deliver())
+        async def _send_wishlist_bg() -> None:
+            session_factory = get_session_factory()
+            with session_factory() as wl_db:
+                inline_imgs = {deal_id_bg: inline_bytes} if inline_bytes else None
+                await dispatch_pending_telegram_notifications(wl_db, settings, inline_images=inline_imgs)
+                _mirror_photo_file_id_to_original(wl_db, deal_id_bg, orig_upgrade_id)
+
+        if rule_ids_bg and settings.listener_bot_token:
+            asyncio.create_task(_send_forward_bg())
+        if enqueued > 0 and should_dispatch and settings.wishlist_bot_token:
+            asyncio.create_task(_send_wishlist_bg())
     else:
         if forward_rules and settings.listener_bot_token:
             await execute_forward_rules(db, settings, deal, forward_rules, image_bytes=inline_bytes)

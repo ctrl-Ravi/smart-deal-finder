@@ -100,24 +100,42 @@ def enqueue_notifications(
         .all()
     }
 
-    # Layer 4b: Also guard against two different deal_ids sharing the exact same dedup_key
-    # being notified to the same user (unless this is a price drop or photo upgrade!).
+    # Layer 4b: Guard against two different deal_ids sharing the exact same dedup_key OR
+    # normalized_title being notified to the same user within 48h (even across different shortlinks!).
     already_notified_users: set[int] = set()
-    if not deal.is_price_drop and deal.duplicate_of_id is None and deal.dedup_key:
+    clean_norm = (deal.normalized_title or "").strip(" .,:;!?-–—|")
+    if not deal.is_price_drop and deal.duplicate_of_id is None:
         dedup_cutoff = now - timedelta(hours=48)
-        already_notified_users = set(
-            db.execute(
-                select(Notification.user_id).where(
-                    Notification.user_id.in_(user_ids),
-                    Notification.dedup_key == deal.dedup_key,
-                    Notification.channel_type == channel_type,
-                    Notification.created_at >= dedup_cutoff,
-                    Notification.status.in_(("pending", "processing", "sent")),
+        if deal.dedup_key:
+            already_notified_users.update(
+                db.execute(
+                    select(Notification.user_id).where(
+                        Notification.user_id.in_(user_ids),
+                        Notification.dedup_key == deal.dedup_key,
+                        Notification.channel_type == channel_type,
+                        Notification.created_at >= dedup_cutoff,
+                        Notification.status.in_(("pending", "processing", "sent")),
+                    )
                 )
+                .scalars()
+                .all()
             )
-            .scalars()
-            .all()
-        )
+        if clean_norm and len(clean_norm) >= 8:
+            already_notified_users.update(
+                db.execute(
+                    select(Notification.user_id)
+                    .join(Deal, Deal.id == Notification.deal_id)
+                    .where(
+                        Notification.user_id.in_(user_ids),
+                        Deal.normalized_title.in_([deal.normalized_title, clean_norm]),
+                        Notification.channel_type == channel_type,
+                        Notification.created_at >= dedup_cutoff,
+                        Notification.status.in_(("pending", "processing", "sent")),
+                    )
+                )
+                .scalars()
+                .all()
+            )
 
     rows: list[dict[str, object]] = []
     for match in matches:
@@ -204,23 +222,29 @@ def claim_notifications(
     *,
     channel_type: str = "telegram",
     limit: int = 25,
+    min_age_seconds: int = 0,
 ) -> list[ClaimedNotification]:
     """
     Atomically claim ready outbox rows using FOR UPDATE SKIP LOCKED on PostgreSQL
     (and safe guarded selection on SQLite).
+    min_age_seconds lets the background sweeper avoid stealing brand-new rows whose
+    in-memory photo bytes are still being uploaded by the live ingest task!
     """
     now = utcnow()
     stale_lock_cutoff = now - timedelta(minutes=5)
+    pending_conds = [
+        Notification.status == "pending",
+        or_(Notification.next_retry_at.is_(None), Notification.next_retry_at <= now),
+    ]
+    if min_age_seconds > 0:
+        pending_conds.append(Notification.created_at <= (now - timedelta(seconds=min_age_seconds)))
 
     stmt = (
         select(Notification)
         .where(
             Notification.channel_type == channel_type,
             or_(
-                and_(
-                    Notification.status == "pending",
-                    or_(Notification.next_retry_at.is_(None), Notification.next_retry_at <= now),
-                ),
+                and_(*pending_conds),
                 and_(
                     Notification.status == "processing",
                     Notification.locked_at.is_not(None),
@@ -422,6 +446,7 @@ async def dispatch_pending_telegram_notifications(
     settings: Settings,
     *,
     limit: int | None = None,
+    min_age_seconds: int = 0,
     inline_images: dict[int, bytes] | None = None,
     http_client: httpx.AsyncClient | None = None,
 ) -> dict[str, int]:
@@ -435,7 +460,12 @@ async def dispatch_pending_telegram_notifications(
     if not settings.wishlist_bot_token:
         return stats
 
-    batch = claim_notifications(db, channel_type="telegram", limit=limit or settings.outbox_batch_size)
+    batch = claim_notifications(
+        db,
+        channel_type="telegram",
+        limit=limit or settings.outbox_batch_size,
+        min_age_seconds=min_age_seconds,
+    )
     stats["claimed"] = len(batch)
     if not batch:
         await send_pending_cap_notices(db, settings, http_client=http_client)
