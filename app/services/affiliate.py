@@ -55,17 +55,46 @@ def _tag_amazon_url(target_url: str | None, tag: str, asin: str | None = None) -
     return urlunparse(parsed._replace(query=urlencode(qs)))
 
 
+_STORE_FAMILY_TOKENS: dict[str, tuple[str, ...]] = {
+    "amazon": ("amazon.", "amzn.", "amazn.", "amzlinks.", "link.amazon", "a.co", "ekaro.in", "bitli.in", "extp.in", "pwap.in", "clnk.in"),
+    "flipkart": ("flipkart.", "fkrt.", "fktr.", "ekaro.in", "bitli.in", "extp.in", "pwap.in", "clnk.in"),
+    "myntra": ("myntra.", "myntr.", "mynt.ro", "ekaro.in", "bitli.in", "extp.in", "pwap.in", "clnk.in"),
+    "ajio": ("ajio.", "ajiio.", "ekaro.in", "bitli.in", "extp.in", "pwap.in", "clnk.in"),
+}
+
+
+def is_cross_store_mismatch(
+    raw_url: str | None,
+    converted_url: str | None,
+    platform: str | None = None,
+) -> bool:
+    """
+    Safety check: reject affiliate conversions that accidentally swap a known store
+    to a DIFFERENT major store (e.g. Flipkart -> amazon.in/dp/...).
+    """
+    if not raw_url or not converted_url:
+        return False
+    src_plat = (platform or detect_platform(raw_url) or "").lower()
+    if src_plat not in _STORE_FAMILY_TOKENS:
+        return False
+    dst_plat = (detect_platform(converted_url) or "").lower()
+    if dst_plat in _STORE_FAMILY_TOKENS and dst_plat != src_plat:
+        return True
+    return False
+
+
 def verify_links_converted(
     raw_text: str,
     converted_text: str | None,
     *,
     provider: str | None,
     converted: bool,
+    platform: str | None = None,
 ) -> tuple[bool, str | None]:
     """
     Strict conversion gate for channel forwarding:
     Returns (True, None) ONLY if the post has at least one URL, conversion succeeded,
-    and NONE of the original product URLs remained unchanged inside the converted text.
+    no link swapped to a different major store, and NONE of the original URLs stayed unchanged.
     """
     orig_urls = list(dict.fromkeys(extract_urls(raw_text or "")))
     if not orig_urls:
@@ -75,10 +104,16 @@ def verify_links_converted(
     final_text = converted_text or ""
     if not final_text.strip():
         return False, "empty_converted_text"
-    final_urls_low = {u.lower().rstrip(").,;:") for u in extract_urls(final_text)}
+    final_urls = extract_urls(final_text)
+    final_urls_low = {u.lower().rstrip(").,;:") for u in final_urls}
     for orig in orig_urls:
         if orig.lower().rstrip(").,;:") in final_urls_low:
             return False, "link_not_changed"
+    # Pairwise cross-store check when URL counts match
+    if len(orig_urls) == len(final_urls):
+        for orig, conv in zip(orig_urls, final_urls):
+            if is_cross_store_mismatch(orig, conv, platform=platform if len(orig_urls) == 1 else None):
+                return False, "cross_store_mismatch"
     return True, None
 
 

@@ -17,6 +17,7 @@ class UserCreate(BaseModel):
 class UserPreferencesUpdate(BaseModel):
     notifications_paused: bool | None = None
     receive_all_deals: bool | None = None
+    all_deals_platforms: list[str] | None = None
     quiet_start_hour: int | None = Field(default=None, ge=0, le=23)
     quiet_end_hour: int | None = Field(default=None, ge=0, le=23)
     daily_alert_limit: int | None = Field(default=None, ge=1)
@@ -38,6 +39,7 @@ class UserResponse(BaseModel):
     is_active: bool
     notifications_paused: bool
     receive_all_deals: bool
+    all_deals_platforms: list[str] = Field(default_factory=list)
     quiet_start_hour: int | None
     quiet_end_hour: int | None
     daily_alert_limit: int | None

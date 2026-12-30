@@ -56,6 +56,7 @@ class ClaimedNotification:
     max_price: Decimal | None
     match_score: Decimal
     match_reason: str | None
+    is_lowest_30d: bool = False
 
 
 def enqueue_notifications(
@@ -291,6 +292,32 @@ def claim_notifications(
         .all()
     }
 
+    # Compute 30-day lowest-price badges in ONE grouped query (zero N+1!)
+    lowest_30d_deal_ids: set[int] = set()
+    priced_keys = list({d.dedup_key for d in deals.values() if d.price is not None and d.dedup_key})
+    if priced_keys:
+        from sqlalchemy import func as _func
+
+        cutoff_30d = now - timedelta(days=30)
+        hist_rows = dict(
+            db.execute(
+                select(Deal.dedup_key, _func.min(Deal.price))
+                .where(
+                    Deal.dedup_key.in_(priced_keys),
+                    Deal.price.is_not(None),
+                    Deal.created_at >= cutoff_30d,
+                    Deal.id.notin_(list(deal_ids)),
+                )
+                .group_by(Deal.dedup_key)
+            ).all()
+        )
+        for d in deals.values():
+            if d.price is None or not d.dedup_key:
+                continue
+            prev_min = hist_rows.get(d.dedup_key)
+            if prev_min is not None and d.price < prev_min:
+                lowest_30d_deal_ids.add(d.id)
+
     claimed: list[ClaimedNotification] = []
     for row in rows:
         deal = deals.get(row.deal_id)
@@ -325,6 +352,7 @@ def claim_notifications(
                 max_price=wishlist.max_price if wishlist else None,
                 match_score=row.match_score,
                 match_reason=row.match_reason,
+                is_lowest_30d=deal.id in lowest_30d_deal_ids,
             )
         )
     return claimed
@@ -433,6 +461,8 @@ def format_deal_alert(
     escaped_body = html.escape(body_text)
     if footer_text:
         escaped_body = f"{escaped_body}\n\n{html.escape(footer_text)}"
+    if item.is_lowest_30d:
+        escaped_body = f"{escaped_body}\n\n🔥 <b>Lowest price seen in 30 days!</b>"
 
     full = f"{escaped_body}\n\n{footer_badge}"
     if len(full) <= max_length:

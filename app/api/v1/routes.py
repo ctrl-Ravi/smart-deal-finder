@@ -34,7 +34,7 @@ from app.schemas.api import (
     WishlistResponse,
     WishlistUpdate,
 )
-from app.services.forwarder import publish_forward_draft
+from app.services.forwarder import publish_forward_draft, resend_deal_to_active_rules
 from app.services.matcher import evaluate_wishlist_match
 from app.services.normalizer import extract_attributes, extract_brand, infer_category, normalize_text, unique_tokens
 from app.services.notifier import (
@@ -778,6 +778,87 @@ def delete_forward_draft(
     db.commit()
 
 
+@router.post("/deals/{deal_id}/resend-channel")
+async def resend_deal_channel_endpoint(
+    deal_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    _client=Depends(require_scope("admin")),
+) -> dict[str, object]:
+    deal = db.get(Deal, deal_id)
+    if deal is None:
+        raise HTTPException(status_code=404, detail="Deal not found")
+    stats = await resend_deal_to_active_rules(db, settings, deal, request.app.state.affiliate_converter)
+    return {"ok": True, "deal_id": deal.id, **stats}
+
+
+@router.get("/admin/export")
+def export_admin_backup(
+    format: str = "json",
+    db: Session = Depends(get_db),
+    _client=Depends(require_scope("admin")),
+):
+    import csv
+    import io
+    from fastapi.responses import Response
+
+    users = db.execute(select(User).order_by(User.id.asc())).scalars().all()
+    identities = db.execute(select(UserIdentity)).scalars().all()
+    wishlists = db.execute(select(Wishlist).order_by(Wishlist.id.asc())).scalars().all()
+    sources = db.execute(select(Source).order_by(Source.id.asc())).scalars().all()
+
+    ident_map: dict[int, list[dict[str, object]]] = {}
+    for i in identities:
+        ident_map.setdefault(i.user_id, []).append(
+            {"channel_type": i.channel_type, "external_id": i.external_id, "username": i.username}
+        )
+    wish_map: dict[int, list[dict[str, object]]] = {}
+    for w in wishlists:
+        wish_map.setdefault(w.user_id, []).append(
+            {
+                "id": w.id,
+                "product_name": w.product_name,
+                "max_price": str(w.max_price) if w.max_price is not None else None,
+                "is_active": w.is_active,
+            }
+        )
+
+    if format.lower() == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["user_id", "display_name", "telegram_id", "receive_all_deals", "all_deals_platforms", "wishlists"])
+        for u in users:
+            tg_id = next((i["external_id"] for i in ident_map.get(u.id, []) if i["channel_type"] == "telegram"), "")
+            wl_txt = " | ".join(w["product_name"] for w in wish_map.get(u.id, []) if w["is_active"])
+            writer.writerow([u.id, u.display_name or "", tg_id, u.receive_all_deals, ",".join(u.all_deals_platforms or []), wl_txt])
+        return Response(
+            content=buf.getvalue(),
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="smart_deal_finder_backup.csv"'},
+        )
+
+    return {
+        "users": [
+            {
+                "id": u.id,
+                "display_name": u.display_name,
+                "receive_all_deals": u.receive_all_deals,
+                "all_deals_platforms": list(u.all_deals_platforms or []),
+                "daily_alert_limit": u.daily_alert_limit,
+                "cap_unlimited_override": u.cap_unlimited_override,
+                "identities": ident_map.get(u.id, []),
+                "wishlists": wish_map.get(u.id, []),
+            }
+            for u in users
+        ],
+        "sources": [
+            {"id": s.id, "name": s.name, "source_type": s.source_type, "identifier": s.identifier, "is_active": s.is_active}
+            for s in sources
+        ],
+    }
+
+
 @router.delete("/forward-rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_forward_rule(
     rule_id: int,
@@ -988,6 +1069,7 @@ def admin_users_with_wishlists(
                 "is_active": u.is_active,
                 "notifications_paused": u.notifications_paused,
                 "receive_all_deals": u.receive_all_deals,
+                "all_deals_platforms": list(u.all_deals_platforms or []),
                 "daily_alert_limit": u.daily_alert_limit,
                 "cap_unlimited_override": u.cap_unlimited_override,
                 "base_cap": base_cap,

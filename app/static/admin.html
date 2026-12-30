@@ -1148,7 +1148,11 @@
               <h1>Users &amp; wishlists</h1>
               <p class="greeting-sub">Global cap, referral boosts, Wishlist Bot filters &amp; every user's alerts.</p>
             </div>
-            <input id="userSearch" type="search" placeholder="Search user or product…" style="width:230px;" />
+            <div class="actions">
+              <button type="button" class="btn btn-sm" onclick="downloadBackup('json')">Export JSON</button>
+              <button type="button" class="btn btn-sm" onclick="downloadBackup('csv')">Export CSV</button>
+              <input id="userSearch" type="search" placeholder="Search user or product…" style="width:210px;" />
+            </div>
           </div>
 
           <div class="card">
@@ -1236,7 +1240,7 @@
           <div class="card">
             <div class="table-wrap">
               <table>
-                <thead><tr><th>ID</th><th>Deal</th><th>Platform</th><th>Price</th><th>Affiliate</th><th>Status</th></tr></thead>
+                <thead><tr><th>ID</th><th>Deal</th><th>Platform</th><th>Price</th><th>Affiliate</th><th>Status</th><th></th></tr></thead>
                 <tbody id="allDealsBody"></tbody>
               </table>
             </div>
@@ -1775,8 +1779,8 @@
       const q = (document.getElementById("globalSearch").value || "").toLowerCase().trim();
       const filtered = q ? deals.filter(d => `${d.product_name} ${d.merchant_platform || ""}`.toLowerCase().includes(q)) : deals;
       document.getElementById("allDealsBody").innerHTML = filtered.length
-        ? filtered.map(d => `<tr><td class="mono">#${esc(d.id)}</td>${dealRowHtml(d).replace(/^<tr>|<\/tr>$/g, "")}</tr>`).join("")
-        : `<tr><td colspan="6" class="muted" style="text-align:center;padding:20px;">No deals found.</td></tr>`;
+        ? filtered.map(d => `<tr><td class="mono">#${esc(d.id)}</td>${dealRowHtml(d).replace(/^<tr>|<\/tr>$/g, "")}<td><button class="btn btn-sm" onclick="resendDeal(${d.id})">Re-send</button></td></tr>`).join("")
+        : `<tr><td colspan="7" class="muted" style="text-align:center;padding:20px;">No deals found.</td></tr>`;
     }
 
     function renderSourcePicker(sources) {
@@ -2030,6 +2034,33 @@
       loadAll();
     }
 
+    async function resendDeal(dealId) {
+      try {
+        const res = await api(`/api/v1/deals/${dealId}/resend-channel`, { method: "POST" });
+        showToast(`Deal #${dealId}: forwarded=${res.forwarded}, drafted=${res.drafted}, skipped_dup=${res.skipped_dup}`);
+        loadAll();
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+
+    async function downloadBackup(fmt) {
+      try {
+        const resp = await fetch(`/api/v1/admin/export?format=${fmt}`, { headers: { "X-API-Key": apiKey } });
+        if (!resp.ok) throw new Error(`Export failed (HTTP ${resp.status})`);
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `smart_deal_finder_backup.${fmt}`;
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast(`Downloaded ${fmt.toUpperCase()} backup!`);
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+
     function addWlReplaceRow(findVal = "", replVal = "") {
       const container = document.getElementById("wlReplaceRows");
       const row = document.createElement("div");
@@ -2201,7 +2232,7 @@
               </div>
             </div>
             <div class="actions">
-              ${u.receive_all_deals ? `<span class="pill p-blue"><span class="pill-dot"></span>All unique deals ON</span>` : ""}
+              ${u.receive_all_deals ? `<span class="pill p-blue"><span class="pill-dot"></span>All unique deals ON${(u.all_deals_platforms && u.all_deals_platforms.length) ? ' (' + esc(u.all_deals_platforms.join(', ')) + ')' : ''}</span>` : ""}
               <span class="pill ${u.effective_cap == null ? "p-teal" : "p-amber"}" title="Effective All Unique Deals limit (${esc(u.cap_source || 'global')})">
                 ${u.effective_cap == null
                   ? `Unlimited`

@@ -25,10 +25,13 @@ _CURRENCY_PRICE_RE = re.compile(
     re.IGNORECASE,
 )
 _BARE_PRICE_LABEL_RE = re.compile(
-    r"(?:deal\s*price|effective\s*price|offer\s*price|loot\s*price|final\s*price|price|@)\s*[:\-]?\s*(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d{1,2})?)",
+    r"(?:deal\s*price|effective\s*price|offer\s*price|loot\s*price|final\s*price|starts?\s*@?|under|below|price|@)\s*[:\-]?\s*(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d{1,2})?)",
     re.IGNORECASE,
 )
-_DISCOUNT_PCT_RE = re.compile(r"\b(\d{1,2}(?:\.\d{1,2})?)\s*%\s*off\b", re.IGNORECASE)
+_DISCOUNT_PCT_RE = re.compile(
+    r"\b(\d{1,2}(?:\.\d{1,2})?)\s*%\s*(?:off|discount|cashback)\b",
+    re.IGNORECASE,
+)
 
 _STRONG_DEAL_PRICE_HINTS = (
     "effective price",
@@ -40,6 +43,9 @@ _STRONG_DEAL_PRICE_HINTS = (
     "just @",
     "now @",
     "buy @",
+    "starts @",
+    "starting @",
+    "starting at",
     "@ ₹",
     "@ rs",
     "@ ",

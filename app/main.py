@@ -13,17 +13,20 @@ from fastapi.responses import FileResponse, RedirectResponse
 from app.api.v1.routes import router as v1_router
 from app.api.webhooks import router as webhooks_router
 from app.core.config import Settings, get_settings
+from app.core.metrics import metrics
 from app.db.base import Base
 from app.db.session import get_engine, get_session_factory
+from app.services.admin_alerts import send_admin_alert
 from app.services.affiliate import AffiliateConverter
 from app.services.dedup import MemoryDedupCache
+from app.services.forwarder import cleanup_old_records, sweep_pending_forward_logs
 from app.services.notifier import cleanup_old_media, dispatch_pending_telegram_notifications
 
 logger = logging.getLogger(__name__)
 
 
-async def _outbox_sweeper_loop(settings: Settings) -> None:
-    """Periodically drain pending/retryable outbox alerts and clean up old fallback media files."""
+async def _outbox_sweeper_loop(settings: Settings, affiliate_converter: AffiliateConverter) -> None:
+    """Periodically drain pending/retryable wishlist & channel outboxes, check health alerts, and prune old rows."""
     interval = max(10, settings.outbox_sweep_interval_seconds)
     sweep_count = 0
     while True:
@@ -41,11 +44,52 @@ async def _outbox_sweeper_loop(settings: Settings) -> None:
                 stats = await asyncio.to_thread(_run_sweep)
                 if stats.get("claimed"):
                     logger.info("Outbox sweeper drained: %s", stats)
+
+            # Drain durable channel forward outbox + auto-retry transient drafts once
+            if settings.listener_bot_token:
+                def _run_fwd_sweep() -> dict[str, int]:
+                    session_factory = get_session_factory()
+                    with session_factory() as db:
+                        return asyncio.run(sweep_pending_forward_logs(db, settings, affiliate_converter))
+
+                fwd_stats = await asyncio.to_thread(_run_fwd_sweep)
+                if any(fwd_stats.values()):
+                    logger.info("Forward sweeper: %s", fwd_stats)
+
+            # Admin Telegram alerts (cooldown-throttled) for open circuits / stale userbot
+            if settings.admin_telegram_chat_id:
+                snap = metrics.snapshot()
+                for w in snap.get("workers", []):
+                    if not w.get("online") and (w.get("seconds_ago") or 0) >= 300:
+                        await send_admin_alert(
+                            settings,
+                            f"worker_stale:{w.get('worker')}",
+                            f"Worker '{w.get('worker')}' has not sent a heartbeat for {w.get('seconds_ago')}s.",
+                        )
+                for pname, pstat in affiliate_converter.provider_status().items():
+                    if pstat.get("circuit_open"):
+                        await send_admin_alert(
+                            settings,
+                            f"aff_circuit:{pname}",
+                            f"Affiliate provider '{pname}' circuit is OPEN (check API key / quota / active plan).",
+                        )
+
             # Clean up any fallback local image files once every ~1 hour
             if sweep_count % max(1, 3600 // interval) == 0:
                 removed = await asyncio.to_thread(cleanup_old_media, settings.media_dir, settings.media_cleanup_hours)
                 if removed:
                     logger.info("Cleaned up %d expired temp media file(s).", removed)
+
+            # Prune old forward_logs & expired/duplicate deals >60 days once every ~6 hours
+            if sweep_count % max(1, 21600 // interval) == 0:
+                def _run_retention() -> dict[str, int]:
+                    session_factory = get_session_factory()
+                    with session_factory() as db:
+                        return cleanup_old_records(db, retention_days=60)
+
+                pruned = await asyncio.to_thread(_run_retention)
+                if any(pruned.values()):
+                    logger.info("Retention cleanup: %s", pruned)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -123,7 +167,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         bg_tasks: list[asyncio.Task[None]] = []
         if settings_override is None:
             if settings.enable_outbox_sweeper:
-                bg_tasks.append(asyncio.create_task(_outbox_sweeper_loop(settings)))
+                bg_tasks.append(asyncio.create_task(_outbox_sweeper_loop(settings, app.state.affiliate_converter)))
             if settings.render_external_url.strip():
                 bg_tasks.append(asyncio.create_task(_keep_alive_loop(settings)))
             if settings.embed_userbot:

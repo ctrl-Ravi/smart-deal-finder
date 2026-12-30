@@ -296,15 +296,21 @@ def match_deal_against_wishlists(db: Session, deal: Deal) -> list[MatchEvaluatio
             )
         ).scalars().all()
         for user in all_deal_users:
-            if user.id not in best_per_user:
-                best_per_user[user.id] = MatchEvaluation(
-                    wishlist_id=None,
-                    user_id=user.id,
-                    matched=True,
-                    score=Decimal("100.00"),
-                    match_reason="all_unique_deals_mode",
-                    reject_reason=None,
-                )
+            if user.id in best_per_user:
+                continue
+            allowed_plats = [str(p).lower().strip() for p in (user.all_deals_platforms or []) if str(p).strip()]
+            if allowed_plats:
+                deal_plat = (deal.merchant_platform or "").lower().strip()
+                if deal_plat not in allowed_plats:
+                    continue
+            best_per_user[user.id] = MatchEvaluation(
+                wishlist_id=None,
+                user_id=user.id,
+                matched=True,
+                score=Decimal("100.00"),
+                match_reason="all_unique_deals_mode",
+                reject_reason=None,
+            )
 
     results = list(best_per_user.values())
     results.sort(key=lambda r: r.score, reverse=True)

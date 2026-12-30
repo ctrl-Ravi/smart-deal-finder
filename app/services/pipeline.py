@@ -463,15 +463,53 @@ async def process_incoming_deal(
     if settings.fast_ingest_mode and dispatch_now is None and (forward_rules or (enqueued > 0 and should_dispatch)):
         deal_id_bg = deal.id
         rule_ids_bg = [r.id for r in forward_rules]
+        pending_log_ids: list[int] = []
+
+        # Persist durable 'pending' forward rows BEFORE returning 200 OK so a Render deploy restart never loses a deal!
+        if rule_ids_bg and settings.listener_bot_token:
+            from app.db.models import ForwardLog
+            from app.services.forwarder import is_forwardable_real_deal
+
+            if is_forwardable_real_deal(deal):
+                now_ts = utcnow()
+                for rid in rule_ids_bg:
+                    plog = ForwardLog(
+                        rule_id=rid,
+                        deal_id=deal.id,
+                        dedup_key=deal.dedup_key,
+                        normalized_title=(deal.normalized_title or "").strip(" .,:;!?-–—|")[:255],
+                        status="pending",
+                        raw_text=deal.raw_text or "",
+                        rendered_text="",
+                        raw_url=deal.raw_url,
+                        affiliate_url=deal.affiliate_url,
+                        affiliate_provider=deal.affiliate_provider,
+                        created_at=now_ts,
+                    )
+                    db.add(plog)
+                db.commit()
+                pending_log_ids = [
+                    r[0]
+                    for r in db.execute(
+                        select(ForwardLog.id).where(
+                            ForwardLog.deal_id == deal.id,
+                            ForwardLog.status == "pending",
+                        )
+                    ).all()
+                ]
 
         async def _send_forward_bg() -> None:
             session_factory = get_session_factory()
             with session_factory() as fwd_db:
+                from sqlalchemy import delete as _delete
+                from app.db.models import ForwardLog, ForwardRule
+
+                if pending_log_ids:
+                    fwd_db.execute(_delete(ForwardLog).where(ForwardLog.id.in_(pending_log_ids), ForwardLog.status == "pending"))
+                    fwd_db.commit()
                 bg_deal = fwd_db.get(Deal, deal_id_bg)
                 if bg_deal is None:
                     return
-                from app.db.models import ForwardRule
-
                 bg_rules = list(
                     fwd_db.execute(select(ForwardRule).where(ForwardRule.id.in_(rule_ids_bg))).scalars().all()
                 )

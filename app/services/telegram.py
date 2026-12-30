@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.db.models import User, UserIdentity, Wishlist
+from app.db.models import AppSetting, User, UserIdentity, Wishlist
 from app.services.normalizer import extract_attributes, extract_brand, infer_category, normalize_text, unique_tokens
 from app.services.notifier import summarize_user_wishlists
 from app.services.referrals import (
@@ -69,35 +69,87 @@ def clear_bot_state() -> None:
         _USER_MODE.clear()
 
 
-def _save_pending(user_id: int, product_name: str, max_price: Decimal | None = None) -> str:
-    token = secrets.token_hex(4)  # 8 chars -> fits easily inside Telegram 64-byte callback_data
+_STORE_NAMES = ("amazon", "flipkart", "myntra", "ajio")
+_PROMPT_STATE_KEY = "bot_prompt_state"
+
+
+def _persist_pending_to_db(db: Session, token: str, payload: dict[str, Any]) -> None:
+    try:
+        setting = db.get(AppSetting, _PROMPT_STATE_KEY)
+        data = dict(setting.value) if (setting and isinstance(setting.value, dict)) else {}
+        data[token] = {
+            "user_id": payload["user_id"],
+            "product_name": payload["product_name"],
+            "max_price": str(payload["max_price"]) if payload.get("max_price") is not None else None,
+        }
+        # Keep bounded (last 300 prompts)
+        while len(data) > 300:
+            data.pop(next(iter(data)), None)
+        if setting is None:
+            db.add(AppSetting(key=_PROMPT_STATE_KEY, value=data))
+        else:
+            setting.value = data
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
+def _load_or_pop_pending(
+    token: str,
+    user_id: int,
+    *,
+    db: Session | None = None,
+    pop: bool = False,
+) -> dict[str, Any] | None:
     with _STATE_LOCK:
-        # Keep memory bounded
+        data = _PENDING_CONFIRMS.pop(token, None) if pop else _PENDING_CONFIRMS.get(token)
+        if data is not None and data.get("user_id") == user_id:
+            return dict(data)
+    if db is not None:
+        try:
+            setting = db.get(AppSetting, _PROMPT_STATE_KEY)
+            if setting and isinstance(setting.value, dict) and token in setting.value:
+                raw = setting.value[token]
+                if raw.get("user_id") == user_id:
+                    out = {
+                        "user_id": raw["user_id"],
+                        "product_name": raw["product_name"],
+                        "max_price": Decimal(raw["max_price"]) if raw.get("max_price") else None,
+                    }
+                    if pop:
+                        copy_val = dict(setting.value)
+                        copy_val.pop(token, None)
+                        setting.value = copy_val
+                        db.commit()
+                    return out
+        except Exception:
+            db.rollback()
+    return None
+
+
+def _save_pending(user_id: int, product_name: str, max_price: Decimal | None = None, db: Session | None = None) -> str:
+    token = secrets.token_hex(4)  # 8 chars -> fits easily inside Telegram 64-byte callback_data
+    payload = {
+        "user_id": user_id,
+        "product_name": product_name.strip()[:255],
+        "max_price": max_price,
+    }
+    with _STATE_LOCK:
         if len(_PENDING_CONFIRMS) > 2000:
             oldest = next(iter(_PENDING_CONFIRMS))
             _PENDING_CONFIRMS.pop(oldest, None)
-        _PENDING_CONFIRMS[token] = {
-            "user_id": user_id,
-            "product_name": product_name.strip()[:255],
-            "max_price": max_price,
-        }
+        _PENDING_CONFIRMS[token] = payload
+    if db is not None:
+        _persist_pending_to_db(db, token, payload)
     return token
 
 
-def _pop_pending(token: str, user_id: int) -> dict[str, Any] | None:
-    with _STATE_LOCK:
-        data = _PENDING_CONFIRMS.get(token)
-        if data is None or data.get("user_id") != user_id:
-            return None
-        return _PENDING_CONFIRMS.pop(token, None)
+def _pop_pending(token: str, user_id: int, db: Session | None = None) -> dict[str, Any] | None:
+    return _load_or_pop_pending(token, user_id, db=db, pop=True)
 
 
-def _get_pending(token: str, user_id: int) -> dict[str, Any] | None:
-    with _STATE_LOCK:
-        data = _PENDING_CONFIRMS.get(token)
-        if data is None or data.get("user_id") != user_id:
-            return None
-        return dict(data)
+def _get_pending(token: str, user_id: int, db: Session | None = None) -> dict[str, Any] | None:
+    return _load_or_pop_pending(token, user_id, db=db, pop=False)
 
 
 def _get_or_create_telegram_user_with_flag(
@@ -278,7 +330,13 @@ def _parse_amount(raw: str) -> Decimal:
 
 
 def build_main_menu_markup(user: User) -> dict[str, Any]:
-    all_label = "🔥 All Unique Deals: ON" if user.receive_all_deals else "🔥 All Unique Deals: OFF"
+    all_plats = [str(p).title() for p in (user.all_deals_platforms or [])]
+    if not user.receive_all_deals:
+        all_label = "🔥 All Unique Deals: OFF"
+    elif all_plats:
+        all_label = f"🔥 Deals ON ({', '.join(all_plats[:2])}{'…' if len(all_plats) > 2 else ''})"
+    else:
+        all_label = "🔥 All Unique Deals: ON (All)"
     pause_label = "▶ Resume Alerts" if user.notifications_paused else "⏸ Pause Alerts"
     return {
         "inline_keyboard": [
@@ -288,6 +346,7 @@ def build_main_menu_markup(user: User) -> dict[str, Any]:
             ],
             [
                 {"text": all_label, "callback_data": "menu:toggle_all"},
+                {"text": "🏪 Stores", "callback_data": "menu:platforms"},
             ],
             [
                 {"text": "🎁 Refer & Earn", "callback_data": "menu:refer"},
@@ -299,6 +358,32 @@ def build_main_menu_markup(user: User) -> dict[str, Any]:
             ],
         ]
     }
+
+
+def _platforms_menu_reply(user: User) -> BotReply:
+    selected = {str(p).lower() for p in (user.all_deals_platforms or [])}
+    all_btn = "✅ All Stores" if not selected else "All Stores"
+    rows: list[list[dict[str, str]]] = [[{"text": all_btn, "callback_data": "plat:all"}]]
+    pair: list[dict[str, str]] = []
+    for store in _STORE_NAMES:
+        label = f"✅ {store.title()}" if store in selected else store.title()
+        pair.append({"text": label, "callback_data": f"plat:{store}"})
+        if len(pair) == 2:
+            rows.append(pair)
+            pair = []
+    if pair:
+        rows.append(pair)
+    rows.append([{"text": "⬅ Back to Menu", "callback_data": "menu:home"}])
+    cur_txt = "All stores" if not selected else ", ".join(s.title() for s in sorted(selected))
+    return BotReply(
+        text=(
+            "<b>Choose Stores for All Unique Deals 🏪</b>\n\n"
+            f"Currently selected: <b>{cur_txt}</b>\n"
+            "<i>Personal wishlist matches always check all stores!</i>"
+        ),
+        reply_markup={"inline_keyboard": rows},
+        edit_message=True,
+    )
 
 
 def _build_referrer_reward_notification(
@@ -418,8 +503,31 @@ def _format_wishlist_saved(w: Wishlist) -> str:
     return "\n".join(lines)
 
 
-def _confirm_prompt_reply(user_id: int, product_name: str, max_price: Decimal | None) -> BotReply:
-    token = _save_pending(user_id, product_name, max_price)
+def _confirm_prompt_reply(
+    user_id: int,
+    product_name: str,
+    max_price: Decimal | None,
+    db: Session | None = None,
+) -> BotReply:
+    low_prod = product_name.strip().lower()
+    if low_prod in _STORE_NAMES and max_price is None:
+        return BotReply(
+            text=(
+                f"Want every fresh deal from <b>{low_prod.title()}</b>?\n"
+                f"Tap below to turn ON <b>All Unique Deals</b> filtered to <b>{low_prod.title()}</b> only "
+                f"— or add it as a keyword wishlist:"
+            ),
+            reply_markup={
+                "inline_keyboard": [
+                    [{"text": f"🔥 All {low_prod.title()} Deals", "callback_data": f"plat_on:{low_prod}"}],
+                    [
+                        {"text": "➕ Add as Keyword", "callback_data": f"cf:yes:{_save_pending(user_id, product_name, max_price, db=db)}"},
+                        {"text": "❌ Cancel", "callback_data": "menu:home"},
+                    ],
+                ]
+            },
+        )
+    token = _save_pending(user_id, product_name, max_price, db=db)
     price_line = f"\nMax Price: <b>₹{max_price:,.0f}</b>" if max_price is not None else ""
     text = (
         f"Do you want to add <b>{html.escape(product_name)}</b> to your wishlist?{price_line}"
@@ -633,7 +741,7 @@ def handle_wishlist_bot_message(
         prod, inferred_price = extract_natural_wishlist(stripped)
         if len(prod) < 2:
             return BotReply(text="Please enter a valid product name (at least 2 characters).")
-        return _confirm_prompt_reply(user.id, prod, inferred_price)
+        return _confirm_prompt_reply(user.id, prod, inferred_price, db=db)
 
     # Smart default: user typed a product without any command -> ASK before adding!
     if "|" in stripped:
@@ -641,13 +749,13 @@ def handle_wishlist_bot_message(
             parsed = parse_add_command(stripped)
             prod = str(parsed["product_name"])
             price = parsed.get("max_price")  # type: ignore[assignment]
-            return _confirm_prompt_reply(user.id, prod, price if isinstance(price, Decimal) else None)
+            return _confirm_prompt_reply(user.id, prod, price if isinstance(price, Decimal) else None, db=db)
         except ValueError:
             pass
 
     prod, inferred_price = extract_natural_wishlist(stripped)
     if len(prod) >= 2:
-        return _confirm_prompt_reply(user.id, prod, inferred_price)
+        return _confirm_prompt_reply(user.id, prod, inferred_price, db=db)
 
     return BotReply(text=_menu_text(user), reply_markup=build_main_menu_markup(user))
 
@@ -701,6 +809,45 @@ def handle_wishlist_callback(
 
     if data == "menu:refer":
         return _refer_reply(db, user, bot_username=bot_username, edit_message=True)
+
+    if data == "menu:platforms":
+        return _platforms_menu_reply(user)
+
+    if data == "plat:all":
+        user.all_deals_platforms = []
+        db.commit()
+        return _platforms_menu_reply(user)
+
+    if data.startswith("plat:"):
+        store = data.split(":", 1)[1].lower().strip()
+        if store in _STORE_NAMES:
+            cur = {str(p).lower() for p in (user.all_deals_platforms or [])}
+            if store in cur:
+                cur.remove(store)
+            else:
+                cur.add(store)
+            user.all_deals_platforms = sorted(cur)
+            db.commit()
+        return _platforms_menu_reply(user)
+
+    if data.startswith("plat_on:"):
+        store = data.split(":", 1)[1].lower().strip()
+        if store in _STORE_NAMES:
+            user.receive_all_deals = True
+            cur = {str(p).lower() for p in (user.all_deals_platforms or [])}
+            cur.add(store)
+            user.all_deals_platforms = sorted(cur)
+            db.commit()
+            side = _build_referrer_reward_notification(
+                db, referred_user_id=user.id, reason="all_unique_deals"
+            )
+            return BotReply(
+                text=f"<b>All Unique Deals enabled for {', '.join(s.title() for s in sorted(cur))}! 🔥</b>\n\n" + _menu_text(user),
+                reply_markup=build_main_menu_markup(user),
+                edit_message=True,
+                toast=f"{store.title()} deals ON",
+                side_notifications=side,
+            )
 
     if data == "menu:toggle_all":
         user.receive_all_deals = not user.receive_all_deals
@@ -759,7 +906,7 @@ def handle_wishlist_callback(
 
     if data.startswith("cf:yes:"):
         token = data.split(":", 2)[2]
-        pending = _pop_pending(token, user.id)
+        pending = _pop_pending(token, user.id, db=db)
         if pending is None:
             return BotReply(text="This prompt expired — send the product name again.", edit_message=True, toast="Expired")
         w = create_wishlist_record(
@@ -779,7 +926,7 @@ def handle_wishlist_callback(
 
     if data.startswith("cf:price:"):
         token = data.split(":", 2)[2]
-        pending = _get_pending(token, user.id)
+        pending = _get_pending(token, user.id, db=db)
         if pending is None:
             return BotReply(text="This prompt expired — send the product name again.", edit_message=True, toast="Expired")
         with _STATE_LOCK:
@@ -792,7 +939,7 @@ def handle_wishlist_callback(
 
     if data.startswith("cf:no:"):
         token = data.split(":", 2)[2]
-        _pop_pending(token, user.id)
+        _pop_pending(token, user.id, db=db)
         with _STATE_LOCK:
             _USER_MODE.pop(user.id, None)
         return BotReply(text="Cancelled. Tap a button or send any product name anytime.", reply_markup=build_main_menu_markup(user), edit_message=True, toast="Cancelled")

@@ -29,6 +29,8 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     notifications_paused: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     receive_all_deals: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Empty list = ALL platforms; e.g. ["amazon", "flipkart"] filters All Unique Deals per user
+    all_deals_platforms: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     quiet_start_hour: Mapped[int | None] = mapped_column(Integer, nullable=True)
     quiet_end_hour: Mapped[int | None] = mapped_column(Integer, nullable=True)
     daily_alert_limit: Mapped[int | None] = mapped_column(Integer, default=None, nullable=True)
@@ -240,7 +242,9 @@ class ForwardLog(Base):
     deal_id: Mapped[int | None] = mapped_column(ForeignKey("deals.id", ondelete="SET NULL"), nullable=True, index=True)
     dedup_key: Mapped[str] = mapped_column(String(192), nullable=False)
     normalized_title: Mapped[str] = mapped_column(String(255), default="", nullable=False)
-    status: Mapped[str] = mapped_column(String(24), default="draft", nullable=False)  # sent, draft, failed, skipped
+    status: Mapped[str] = mapped_column(String(24), default="draft", nullable=False)  # pending, sent, draft, failed, skipped
+    retry_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     raw_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
     rendered_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
