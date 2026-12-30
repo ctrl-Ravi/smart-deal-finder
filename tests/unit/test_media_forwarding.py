@@ -126,6 +126,7 @@ def test_duplicate_with_photo_upgrades_text_only_original_once_and_reuses_affili
     test_settings.media_dir = str(tmp_path)
     test_settings.auto_dispatch_notifications = True
     test_settings.enable_shortlink_resolver = False
+    test_settings.enable_photo_upgrade_resend = True
 
     ek_route = respx.post(test_settings.earnkaro_endpoint).mock(
         return_value=httpx.Response(200, json={"success": 1, "data": "https://www.amazon.in/dp/B0UPG1?tag=me-21"})
@@ -196,6 +197,68 @@ def test_duplicate_with_photo_upgrades_text_only_original_once_and_reuses_affili
 
 
 @respx.mock
+def test_default_blocks_duplicate_with_photo_after_text_only(
+    client: TestClient,
+    test_settings: Settings,
+    tmp_path: Path,
+):
+    """By default, text-only deal followed by photo copy of the same ASIN MUST NOT send twice."""
+    test_settings.media_dir = str(tmp_path)
+    test_settings.auto_dispatch_notifications = True
+    test_settings.enable_shortlink_resolver = False
+    test_settings.enable_photo_upgrade_resend = False
+
+    respx.post(test_settings.earnkaro_endpoint).mock(
+        return_value=httpx.Response(200, json={"success": 1, "data": "https://www.amazon.in/dp/B0G1TB2Y9X?tag=me-21"})
+    )
+    msg_route = respx.post(f"https://api.telegram.org/bot{test_settings.wishlist_bot_token}/sendMessage").mock(
+        return_value=httpx.Response(200, json={"ok": True})
+    )
+    photo_route = respx.post(f"https://api.telegram.org/bot{test_settings.wishlist_bot_token}/sendPhoto").mock(
+        return_value=httpx.Response(200, json={"ok": True, "result": {"photo": [{"file_id": "FID_DUP"}]}})
+    )
+
+    u = client.post(
+        "/api/v1/users",
+        headers={"X-API-Key": "test-bot-key"},
+        json={"display_name": "All", "channel_type": "telegram", "external_id": "8899"},
+    ).json()
+    client.patch(
+        f"/api/v1/users/{u['id']}/preferences",
+        headers={"X-API-Key": "test-admin-key"},
+        json={"receive_all_deals": True},
+    )
+    fake_b64 = base64.b64encode(b"\xff\xd8\xff\xe0" + b"X" * 32).decode("ascii")
+
+    r1 = client.post(
+        "/api/v1/ingest/deals",
+        headers={"X-API-Key": "test-ingest-key"},
+        json={
+            "raw_text": "10\n\nhttps://www.amazon.in/dp/B0G1TB2Y9X?psc=1&th=1&tag=other-21",
+            "source_chat_id": "-1001",
+            "source_message_id": "1",
+        },
+    ).json()
+    assert r1["status"] == "matched"
+    assert msg_route.call_count == 1
+    assert photo_route.call_count == 0
+
+    r2 = client.post(
+        "/api/v1/ingest/deals",
+        headers={"X-API-Key": "test-ingest-key"},
+        json={
+            "raw_text": "10\n\nhttps://www.amazon.in/dp/B0G1TB2Y9X?psc=1&th=1&tag=third-21",
+            "source_chat_id": "-1002",
+            "source_message_id": "2",
+            "image_base64": fake_b64,
+        },
+    ).json()
+    assert r2["status"] == "duplicate"
+    assert msg_route.call_count == 1
+    assert photo_route.call_count == 0
+
+
+@respx.mock
 def test_photo_upgrade_blocked_when_same_title_already_sent_with_photo(
     client: TestClient,
     test_settings: Settings,
@@ -205,6 +268,7 @@ def test_photo_upgrade_blocked_when_same_title_already_sent_with_photo(
     test_settings.media_dir = str(tmp_path)
     test_settings.auto_dispatch_notifications = True
     test_settings.enable_shortlink_resolver = False
+    test_settings.enable_photo_upgrade_resend = True
 
     user = client.post(
         "/api/v1/users",

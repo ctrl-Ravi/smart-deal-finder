@@ -583,7 +583,11 @@ async def _run_forwarder(cfg: dict[str, Any]) -> None:
             return
         await _forward_message(event, is_edit=True)
 
-    await client.start()
+    import inspect
+
+    started: Any = client.start()
+    if inspect.isawaitable(started):
+        await started
     me = await client.get_me()
     logger.info("Userbot started (read-only) as %s (@%s)", me.first_name, me.username or "no_username")
 

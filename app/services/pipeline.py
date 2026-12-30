@@ -203,12 +203,16 @@ async def process_incoming_deal(
     # Layer 2 & 3 dedup BEFORE matching (saves CPU & affiliate quota)
     dedup = evaluate_deal_dedup(db, parsed, settings, memory_cache=memory_cache)
 
-    # Smart Photo-Upgrade Exception:
-    # If NO deal in the last dedup_window_hours with the same dedup_key OR normalized_title
-    # has a photo yet, allow AT MOST ONE photo delivery reusing cached affiliate links!
+    # Smart Photo-Upgrade Exception (disabled by default via ENABLE_PHOTO_UPGRADE_RESEND=false
+    # so the Wishlist Bot never sends the same deal twice — once without image and once with image).
     photo_upgrade_of: Deal | None = None
     clean_norm_cur = (parsed.normalized_title or "").strip(" .,:;!?-–—|")
-    if dedup.is_duplicate and payload.image_bytes and dedup.duplicate_of_id is not None:
+    if (
+        settings.enable_photo_upgrade_resend
+        and dedup.is_duplicate
+        and payload.image_bytes
+        and dedup.duplicate_of_id is not None
+    ):
         orig_deal = db.get(Deal, dedup.duplicate_of_id)
         if (
             orig_deal is not None

@@ -74,6 +74,8 @@ class Settings(BaseSettings):
     raw_hash_window_minutes: int = 60
     default_fuzzy_threshold: int = 78
     memory_dedup_cache_size: int = 500
+    # When False (default), each unique deal is sent strictly ONCE to Wishlist Bot (no 2nd copy when a photo version arrives later).
+    enable_photo_upgrade_resend: bool = False
 
     # Outbox & Background Sweeper
     outbox_max_retries: int = 5
