@@ -278,9 +278,13 @@ def match_deal_against_wishlists(db: Session, deal: Deal) -> list[MatchEvaluatio
             best_per_user[ev.user_id] = ev
 
     # Include users opted into "All Unique Deals" — strict quality gate:
-    # ONLY real shopping deals (must have a URL + price/discount/recognized store), never random chat spam!
+    # ONLY real shopping deals (must have a non-social URL + price/discount/recognized store), never random chat spam!
+    from app.services.forwarder import _NON_DEAL_DOMAINS
+
+    raw_url_low = (deal.raw_url or "").lower()
     is_real_deal = bool(
         deal.raw_url
+        and not any(dom in raw_url_low for dom in _NON_DEAL_DOMAINS)
         and (
             deal.merchant_platform is not None
             or deal.price is not None

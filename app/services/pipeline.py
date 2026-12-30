@@ -504,9 +504,6 @@ async def process_incoming_deal(
                 from sqlalchemy import delete as _delete
                 from app.db.models import ForwardLog, ForwardRule
 
-                if pending_log_ids:
-                    fwd_db.execute(_delete(ForwardLog).where(ForwardLog.id.in_(pending_log_ids), ForwardLog.status == "pending"))
-                    fwd_db.commit()
                 bg_deal = fwd_db.get(Deal, deal_id_bg)
                 if bg_deal is None:
                     return
@@ -514,6 +511,10 @@ async def process_incoming_deal(
                     fwd_db.execute(select(ForwardRule).where(ForwardRule.id.in_(rule_ids_bg))).scalars().all()
                 )
                 await execute_forward_rules(fwd_db, settings, bg_deal, bg_rules, image_bytes=inline_bytes)
+                # Delete durable pending placeholders ONLY AFTER execute_forward_rules completes!
+                if pending_log_ids:
+                    fwd_db.execute(_delete(ForwardLog).where(ForwardLog.id.in_(pending_log_ids), ForwardLog.status == "pending"))
+                    fwd_db.commit()
 
         async def _send_wishlist_bg() -> None:
             session_factory = get_session_factory()
