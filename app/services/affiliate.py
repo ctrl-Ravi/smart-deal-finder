@@ -21,18 +21,31 @@ _AMAZON_DIRECT_STRIP_PARAMS: frozenset[str] = frozenset(
 
 
 def _tag_amazon_url(target_url: str | None, tag: str, asin: str | None = None) -> str | None:
-    """Build a direct Amazon Associates URL for either a product ASIN or a promo/claim/search page."""
-    if asin:
-        return f"https://www.amazon.in/dp/{asin}?tag={tag}"
-    if not target_url:
+    """
+    Build a direct Amazon Associates URL STRICTLY for verified amazon.in/amazon.com URLs.
+    Never converts Flipkart/Myntra/other store URLs or PIDs into Amazon links!
+    """
+    if not target_url or not tag:
         return None
     try:
         parsed = urlparse(target_url)
     except ValueError:
         return None
     host = (parsed.hostname or "").lower().removeprefix("www.")
-    if host not in ("amazon.in", "amazon.com"):
+    is_direct_amz = host in ("amazon.in", "amazon.com")
+    is_resolved_amz_short = (
+        detect_platform(target_url) == "amazon"
+        and bool(asin and len(asin) == 10 and asin.isalnum() and asin.upper().startswith("B"))
+    )
+    if not is_direct_amz and not is_resolved_amz_short:
         return None
+    if asin and len(asin) == 10 and asin.isalnum() and asin.upper().startswith("B"):
+        out_host = host if is_direct_amz else "amazon.in"
+        return f"https://www.{out_host}/dp/{asin.upper()}?tag={tag}"
+    # If the URL itself contains /dp/<ASIN>, canonicalize it cleanly with our tag
+    embedded_asin = extract_external_product_id(target_url, "amazon")
+    if embedded_asin:
+        return f"https://www.{host}/dp/{embedded_asin.upper()}?tag={tag}"
     qs = [
         (k, v)
         for k, v in parse_qsl(parsed.query, keep_blank_values=True)
@@ -40,6 +53,33 @@ def _tag_amazon_url(target_url: str | None, tag: str, asin: str | None = None) -
     ]
     qs.append(("tag", tag))
     return urlunparse(parsed._replace(query=urlencode(qs)))
+
+
+def verify_links_converted(
+    raw_text: str,
+    converted_text: str | None,
+    *,
+    provider: str | None,
+    converted: bool,
+) -> tuple[bool, str | None]:
+    """
+    Strict conversion gate for channel forwarding:
+    Returns (True, None) ONLY if the post has at least one URL, conversion succeeded,
+    and NONE of the original product URLs remained unchanged inside the converted text.
+    """
+    orig_urls = list(dict.fromkeys(extract_urls(raw_text or "")))
+    if not orig_urls:
+        return False, "no_url_in_post"
+    if not converted or not provider or provider == "none":
+        return False, "affiliate_conversion_failed"
+    final_text = converted_text or ""
+    if not final_text.strip():
+        return False, "empty_converted_text"
+    final_urls_low = {u.lower().rstrip(").,;:") for u in extract_urls(final_text)}
+    for orig in orig_urls:
+        if orig.lower().rstrip(").,;:") in final_urls_low:
+            return False, "link_not_changed"
+    return True, None
 
 
 @dataclass(frozen=True)
@@ -134,7 +174,7 @@ class AffiliateConverter:
             }
             for name, p in self._providers.items()
         }
-        if self._settings.amazon_associate_tag:
+        if self._settings.enable_global_amazon_direct and self._settings.amazon_associate_tag:
             status["amazon_direct"] = {
                 "configured": True,
                 "endpoint": f"tag={self._settings.amazon_associate_tag}",
@@ -171,23 +211,25 @@ class AffiliateConverter:
         if not primary_url and not unique_urls:
             return AffiliateConversionResult(url=None, provider="none", converted=False, error="no_url")
 
-        # Tier 1 speed win: instant direct Amazon Associates tagging for single- OR multi-link Amazon posts
-        if self._settings.amazon_associate_tag and unique_urls:
+        # Optional direct Amazon Associates tagging — OFF globally by default so ALL Amazon links
+        # go through EarnKaro/Affiliaters unless enabled globally or configured on a specific ForwardRule.
+        if self._settings.enable_global_amazon_direct and self._settings.amazon_associate_tag and unique_urls:
             tag = self._settings.amazon_associate_tag.strip()
             direct_map: dict[str, str] = {}
             for u in unique_urls:
-                asin = (resolved_asins or {}).get(u)
                 resolved_target = (resolved_urls or {}).get(u)
-                if not asin and u == primary_url:
-                    asin = (
-                        external_product_id
-                        or (extract_external_product_id(canonical_url, "amazon") if canonical_url else None)
-                    )
                 if not resolved_target and u == primary_url:
                     resolved_target = canonical_url or u
-                if not asin and (detect_platform(u) == "amazon" or (u == primary_url and (platform or "").lower() == "amazon")):
-                    asin = extract_external_product_id(resolved_target or u, "amazon")
-                tagged = _tag_amazon_url(resolved_target or u, tag, asin=asin)
+                candidate_url = resolved_target or u
+                # Strictly verify the URL itself is actually amazon.in / amazon.com (never Flipkart/Myntra!)
+                if detect_platform(candidate_url) != "amazon":
+                    continue
+                asin = (resolved_asins or {}).get(u) if detect_platform(candidate_url) == "amazon" else None
+                if not asin and u == primary_url and (platform or "").lower() == "amazon":
+                    asin = external_product_id or extract_external_product_id(canonical_url, "amazon")
+                if not asin:
+                    asin = extract_external_product_id(candidate_url, "amazon")
+                tagged = _tag_amazon_url(candidate_url, tag, asin=asin)
                 if tagged:
                     direct_map[u] = tagged
 

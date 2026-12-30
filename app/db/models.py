@@ -214,10 +214,42 @@ class ForwardRule(Base):
     blacklist_phrases: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     replace_rules: Mapped[dict[str, str]] = mapped_column(JSON, default=dict, nullable=False)
     skip_duplicates: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    require_converted_link: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Optional per-channel affiliate credentials (never returned raw by GET endpoints)
+    custom_affiliaters_api_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    custom_earnkaro_api_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    custom_amazon_tag: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    custom_priority: Mapped[str | None] = mapped_column(String(64), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     forwarded_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_forwarded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ForwardLog(Base):
+    """Per-ForwardRule delivery log, channel-level dedup ledger, and unconverted-link draft queue."""
+
+    __tablename__ = "forward_logs"
+    __table_args__ = (
+        Index("ix_forward_logs_rule_status_created", "rule_id", "status", "created_at"),
+        Index("ix_forward_logs_rule_dedup_status", "rule_id", "dedup_key", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    rule_id: Mapped[int] = mapped_column(ForeignKey("forward_rules.id", ondelete="CASCADE"), nullable=False, index=True)
+    deal_id: Mapped[int | None] = mapped_column(ForeignKey("deals.id", ondelete="SET NULL"), nullable=True, index=True)
+    dedup_key: Mapped[str] = mapped_column(String(192), nullable=False)
+    normalized_title: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="draft", nullable=False)  # sent, draft, failed, skipped
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    raw_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    rendered_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    raw_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    affiliate_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    affiliate_provider: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    image_file_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class UrlCache(Base):

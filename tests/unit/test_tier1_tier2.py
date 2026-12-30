@@ -9,6 +9,7 @@ from app.services.affiliate import AffiliateConverter
 
 @pytest.mark.asyncio
 async def test_amazon_direct_tag_skips_external_apis(test_settings: Settings):
+    test_settings.enable_global_amazon_direct = True
     test_settings.amazon_associate_tag = "topdeal035-21"
     conv = AffiliateConverter(test_settings)
 
@@ -24,6 +25,7 @@ async def test_amazon_direct_tag_skips_external_apis(test_settings: Settings):
 
 @pytest.mark.asyncio
 async def test_amazon_direct_tag_works_for_resolved_shortlink(test_settings: Settings):
+    test_settings.enable_global_amazon_direct = True
     test_settings.amazon_associate_tag = "topdeal035-21"
     conv = AffiliateConverter(test_settings)
 
@@ -81,6 +83,7 @@ async def test_resolver_falls_back_to_get_and_stops_on_asin(db_session, test_set
 
 @pytest.mark.asyncio
 async def test_amazon_direct_multi_link_post_tags_all_links(test_settings: Settings):
+    test_settings.enable_global_amazon_direct = True
     test_settings.amazon_associate_tag = "topdealrank-21"
     conv = AffiliateConverter(test_settings)
 
@@ -108,6 +111,7 @@ async def test_amazon_direct_multi_link_post_tags_all_links(test_settings: Setti
 
 @pytest.mark.asyncio
 async def test_amazon_direct_tags_non_product_claim_page_and_strips_competitor_tag(test_settings: Settings):
+    test_settings.enable_global_amazon_direct = True
     test_settings.amazon_associate_tag = "topdealrank-21"
     conv = AffiliateConverter(test_settings)
 

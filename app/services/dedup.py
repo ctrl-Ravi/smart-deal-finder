@@ -137,15 +137,50 @@ def evaluate_deal_dedup(
 
     # Layer 3b — fallback exact normalized_title match (catches identical posts wrapped in
     # different affiliate shorteners like myntr.in vs pwap.in!)
-    if not recent_same_product and parsed.normalized_title and len(parsed.normalized_title) >= 8:
+    clean_norm = (parsed.normalized_title or "").strip(" .,:;!?-–—|")
+    if not recent_same_product and clean_norm and len(clean_norm) >= 8:
         recent_same_product = db.execute(
             select(Deal)
             .where(
-                Deal.normalized_title == parsed.normalized_title,
+                Deal.normalized_title.in_([parsed.normalized_title, clean_norm]),
                 Deal.created_at >= dedup_cutoff,
             )
             .order_by(Deal.created_at.desc())
         ).scalars().all()
+
+    # Layer 3c — fuzzy cross-channel duplicate check (catches slight wording differences
+    # on the same platform/price while protecting numeric variants like 75" vs 40"!)
+    if not recent_same_product and clean_norm and len(clean_norm) >= 12:
+        import re as _re
+        from rapidfuzz import fuzz as _fuzz
+
+        plat_filter = (
+            Deal.merchant_platform == parsed.merchant_platform
+            if parsed.merchant_platform
+            else Deal.merchant_platform.is_(None)
+        )
+        candidates = db.execute(
+            select(Deal)
+            .where(plat_filter, Deal.created_at >= dedup_cutoff)
+            .order_by(Deal.created_at.desc())
+            .limit(120)
+        ).scalars().all()
+        cur_nums = set(_re.findall(r"\d+", clean_norm))
+        for cand in candidates:
+            cand_norm = (cand.normalized_title or "").strip(" .,:;!?-–—|")
+            if not cand_norm or len(cand_norm) < 12:
+                continue
+            cand_nums = set(_re.findall(r"\d+", cand_norm))
+            # Never merge products with different key numbers (e.g. 75" vs 40", 128gb vs 256gb, 2kg vs 5kg)
+            if cur_nums != cand_nums:
+                continue
+            # Also require compatible price if both have prices (within 2%)
+            if parsed.price is not None and cand.price is not None and cand.price > 0:
+                if abs(parsed.price - cand.price) / cand.price > Decimal("0.02"):
+                    continue
+            if _fuzz.token_set_ratio(clean_norm, cand_norm) >= 92:
+                recent_same_product = [cand]
+                break
 
     if not recent_same_product:
         return DedupResult(

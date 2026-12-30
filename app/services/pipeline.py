@@ -340,8 +340,12 @@ async def process_incoming_deal(
     matches: list[MatchEvaluation] = match_deal_against_wishlists(db, deal)
     metrics.record_match_ms((time.perf_counter() - t_match) * 1000.0)
 
-    forward_rules = get_matching_forward_rules(
-        db, source_id=deal.source_id, is_duplicate=False, is_expired=False
+    forward_rules = (
+        []
+        if photo_upgrade_of is not None
+        else get_matching_forward_rules(
+            db, source_id=deal.source_id, is_duplicate=False, is_expired=False
+        )
     )
 
     needs_affiliate = bool(matches) or any(r.apply_affiliate for r in forward_rules)
@@ -356,7 +360,7 @@ async def process_incoming_deal(
         resolved_urls: dict[str, str] = {}
         if deal.raw_url and resolved_primary_raw_url:
             resolved_urls[deal.raw_url] = resolved_primary_raw_url
-        if settings.amazon_associate_tag and deal.raw_text:
+        if settings.enable_global_amazon_direct and settings.amazon_associate_tag and deal.raw_text:
             unique_urls = list(dict.fromkeys(extract_urls(deal.raw_text)))
             if len(unique_urls) >= 2 and all(detect_platform(u) == "amazon" for u in unique_urls):
                 for u in unique_urls:

@@ -49,8 +49,10 @@ class Settings(BaseSettings):
 
     affiliate_priority_amazon: str = "earnkaro,affiliaters"
     affiliate_priority_default: str = "earnkaro,affiliaters"
-    # Optional direct Amazon Associates tag (e.g. "yourtag-21") for <1ms zero-API tagging on canonical ASIN URLs
+    # Optional direct Amazon Associates tag (disabled globally by default so ALL Amazon links go via EarnKaro/Affiliaters;
+    # set ENABLE_GLOBAL_AMAZON_DIRECT=true to re-enable globally, or configure custom_amazon_tag per ForwardRule)
     amazon_associate_tag: str = ""
+    enable_global_amazon_direct: bool = False
     affiliate_timeout_seconds: float = 12.0
     affiliate_circuit_cooldown_seconds: int = 60
 

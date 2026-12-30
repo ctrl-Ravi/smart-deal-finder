@@ -864,6 +864,11 @@
           Forward rules
           <span class="nav-pill new" id="navRulesCount">New</span>
         </button>
+        <button class="nav-btn" data-tab="drafts">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          Drafts
+          <span class="nav-pill" id="navDraftsCount">0</span>
+        </button>
         <button class="nav-btn" data-tab="users">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
           Users &amp; wishlists
@@ -1094,8 +1099,18 @@
                 <label class="field">Blacklist phrases (comma/newline, removes whole line)<textarea name="blacklist_phrases" style="min-height:64px;" placeholder="Loot Deals sirf&#10;Flat 3% PW Cashback"></textarea></label>
                 <label class="field">Replace words / @mentions (one per line: <code>old =&gt; new</code>)<textarea name="replace_rules" style="min-height:64px;" placeholder="@Apnabudgetdeals => @TopDealsFinders&#10;@extrape => @TopDealsFinders"></textarea></label>
               </div>
+              <div style="margin-top:14px;padding:12px;border-radius:var(--r-md);background:var(--surface-soft);border:1px solid var(--border);">
+                <div style="font-size:0.8rem;font-weight:600;margin-bottom:8px;">Optional Custom Affiliate Credentials for this channel <span class="muted" style="font-weight:400;">(leave blank to use global EarnKaro/Affiliaters)</span></div>
+                <div class="form-grid">
+                  <label class="field">Custom Affiliaters API Key<input type="password" name="custom_affiliaters_api_key" placeholder="Optional override" autocomplete="off" /></label>
+                  <label class="field">Custom EarnKaro API Key<input type="password" name="custom_earnkaro_api_key" placeholder="Optional override" autocomplete="off" /></label>
+                  <label class="field">Custom Amazon Tag<input type="text" name="custom_amazon_tag" placeholder="e.g. mychannel-21 (Amazon links only)" /></label>
+                  <label class="field">Provider Priority<select name="custom_priority"><option value="">Global default</option><option value="earnkaro,affiliaters">EarnKaro first</option><option value="affiliaters,earnkaro">Affiliaters first</option></select></label>
+                </div>
+              </div>
               <div style="display:flex;flex-wrap:wrap;gap:20px;margin-top:16px;align-items:center;">
                 <label class="switch"><input type="checkbox" name="apply_affiliate" checked /><span class="switch-track"></span><span style="font-size:0.83rem;">Apply affiliate converter</span></label>
+                <label class="switch"><input type="checkbox" name="require_converted_link" checked /><span class="switch-track"></span><span style="font-size:0.83rem;">Hold unconverted in Draft</span></label>
                 <label class="switch"><input type="checkbox" name="include_image" checked /><span class="switch-track"></span><span style="font-size:0.83rem;">Include original image</span></label>
                 <label class="switch"><input type="checkbox" name="skip_duplicates" checked /><span class="switch-track"></span><span style="font-size:0.83rem;">Skip duplicates</span></label>
                 <button type="submit" class="btn btn-dark" style="margin-left:auto;">Save rule</button>
@@ -1112,6 +1127,18 @@
               </table>
             </div>
           </div>
+        </section>
+
+        <!-- DRAFTS (held unconverted links) -->
+        <section id="tab-drafts" class="hidden">
+          <div class="greeting-row">
+            <div>
+              <h1>Drafts</h1>
+              <p class="greeting-sub">Posts held back because a link failed to convert or stayed unchanged — edit &amp; publish manually or discard.</p>
+            </div>
+            <button class="btn btn-sm" type="button" onclick="loadAll(false)">Refresh drafts</button>
+          </div>
+          <div id="draftsContainer"></div>
         </section>
 
         <!-- USERS & WISHLISTS -->
@@ -1332,6 +1359,19 @@
           Blacklist phrases (one per line or comma-separated — removes whole line)
           <textarea id="editBlacklist" style="min-height:68px;" placeholder="Loot Deals sirf&#10;Flat 3% PW Cashback"></textarea>
         </label>
+        <div style="margin-top:12px;padding:12px;border-radius:var(--r-md);background:var(--surface-soft);border:1px solid var(--border);">
+          <div style="font-size:0.79rem;font-weight:600;margin-bottom:8px;">Custom Affiliate Keys &amp; Tag <span class="muted" style="font-weight:400;">(leave blank to keep existing / use global)</span></div>
+          <div class="form-grid">
+            <label class="field">Affiliaters API Key <span class="muted" id="editAffKeyStatus"></span><input type="password" id="editCustomAffKey" placeholder="Paste new key…" autocomplete="off" /></label>
+            <label class="field">EarnKaro API Key <span class="muted" id="editEkKeyStatus"></span><input type="password" id="editCustomEkKey" placeholder="Paste new key…" autocomplete="off" /></label>
+            <label class="field">Amazon Tag (Amazon only)<input type="text" id="editCustomAmzTag" placeholder="e.g. mychannel-21" /></label>
+            <label class="field">Priority<select id="editCustomPriority"><option value="">Global default</option><option value="earnkaro,affiliaters">EarnKaro first</option><option value="affiliaters,earnkaro">Affiliaters first</option></select></label>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:14px;margin-top:10px;align-items:center;">
+            <label class="switch"><input type="checkbox" id="editRequireConverted" checked /><span class="switch-track"></span><span style="font-size:0.8rem;">Hold unconverted in Draft</span></label>
+            <label style="font-size:0.77rem;color:var(--muted);display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="editClearCustomKeys" /> Clear saved custom API keys</label>
+          </div>
+        </div>
         <div class="note-card" style="margin-top:12px;">
           <div style="font-weight:600;font-size:0.75rem;margin-bottom:4px;">Live preview</div>
           <div id="editRulePreview" style="white-space:pre-wrap;font-size:0.79rem;color:var(--text-2);"></div>
@@ -1400,6 +1440,7 @@
       overview: "Overview",
       channels: "Channels",
       rules: "Forward rules",
+      drafts: "Drafts",
       users: "Users & wishlists",
       deals: "All deals",
       dryrun: "Dry-run tester",
@@ -1573,11 +1614,12 @@
     async function loadAll(silent = false) {
       if (!apiKey) return;
       try {
-        const [overview, deals, sources, rules, users, failed, wlFilters, capSettings] = await Promise.all([
+        const [overview, deals, sources, rules, drafts, users, failed, wlFilters, capSettings] = await Promise.all([
           api("/api/v1/admin/overview"),
           api("/api/v1/deals?include_duplicates=true&limit=50"),
           api("/api/v1/sources"),
           api("/api/v1/forward-rules"),
+          api("/api/v1/forward-drafts?status_filter=draft&limit=50"),
           api("/api/v1/admin/users"),
           api("/api/v1/notifications?status_filter=failed&limit=20"),
           api("/api/v1/admin/wishlist-filters"),
@@ -1593,6 +1635,8 @@
 
         document.getElementById("navSourcesCount").textContent = overview.sources_active;
         document.getElementById("navRulesCount").textContent = overview.forward_rules_active > 0 ? overview.forward_rules_active : "New";
+        document.getElementById("navDraftsCount").textContent = drafts.length;
+        document.getElementById("navDraftsCount").className = drafts.length > 0 ? "nav-pill new" : "nav-pill";
         document.getElementById("navUsersCount").textContent = overview.users_total;
         document.getElementById("lastSynced").textContent = "Synced " + new Date().toLocaleTimeString();
 
@@ -1600,6 +1644,7 @@
         renderSourcePicker(sources);
         renderSourcesTable();
         renderRules(rules, sources);
+        renderDrafts(drafts);
         renderUsersTable();
         renderAllDeals(deals);
       } catch (err) {
@@ -1785,6 +1830,10 @@
             const replEntries = Object.entries(r.replace_rules || {});
             const opts = [
               r.apply_affiliate ? `<span class="pill p-green">Affiliate</span>` : `<span class="pill p-gray">Raw link</span>`,
+              r.require_converted_link ? `<span class="pill p-amber">Draft gate</span>` : "",
+              r.has_custom_affiliaters_key ? `<span class="pill p-teal">Custom Aff</span>` : "",
+              r.has_custom_earnkaro_key ? `<span class="pill p-teal">Custom EK</span>` : "",
+              r.custom_amazon_tag ? `<span class="pill p-blue">Tag: ${esc(r.custom_amazon_tag)}</span>` : "",
               r.include_image ? `<span class="pill p-teal">Image</span>` : `<span class="pill p-gray">Text</span>`,
               (r.blacklist_phrases && r.blacklist_phrases.length) ? `<span class="pill p-blue">${r.blacklist_phrases.length} blocked</span>` : "",
               ...replEntries.slice(0, 2).map(([k, v]) => `<span class="pill p-amber">${esc(k)} → ${esc(v || "(remove)")}</span>`),
@@ -1864,6 +1913,14 @@
       document.getElementById("editHeader").value = rule.header_text || "";
       document.getElementById("editFooter").value = rule.footer_text || "";
       document.getElementById("editBlacklist").value = (rule.blacklist_phrases || []).join("\n");
+      document.getElementById("editCustomAffKey").value = "";
+      document.getElementById("editCustomEkKey").value = "";
+      document.getElementById("editAffKeyStatus").textContent = rule.has_custom_affiliaters_key ? "(saved ✓)" : "(global)";
+      document.getElementById("editEkKeyStatus").textContent = rule.has_custom_earnkaro_key ? "(saved ✓)" : "(global)";
+      document.getElementById("editCustomAmzTag").value = rule.custom_amazon_tag || "";
+      document.getElementById("editCustomPriority").value = rule.custom_priority || "";
+      document.getElementById("editRequireConverted").checked = rule.require_converted_link !== false;
+      document.getElementById("editClearCustomKeys").checked = false;
       const rowsEl = document.getElementById("replaceRows");
       rowsEl.innerHTML = "";
       const entries = Object.entries(rule.replace_rules || {});
@@ -1888,22 +1945,90 @@
       e.preventDefault();
       const id = document.getElementById("editRuleId").value;
       try {
+        const patchBody = {
+          header_text: document.getElementById("editHeader").value.trim() || null,
+          footer_text: document.getElementById("editFooter").value.trim() || null,
+          blacklist_phrases: readListField(document.getElementById("editBlacklist").value),
+          replace_rules: readEditReplaceRules(),
+          require_converted_link: document.getElementById("editRequireConverted").checked,
+          custom_amazon_tag: document.getElementById("editCustomAmzTag").value.trim(),
+          custom_priority: document.getElementById("editCustomPriority").value.trim(),
+        };
+        const clearKeys = document.getElementById("editClearCustomKeys").checked;
+        const affVal = document.getElementById("editCustomAffKey").value.trim();
+        const ekVal = document.getElementById("editCustomEkKey").value.trim();
+        if (clearKeys) {
+          patchBody.custom_affiliaters_api_key = "";
+          patchBody.custom_earnkaro_api_key = "";
+        } else {
+          if (affVal) patchBody.custom_affiliaters_api_key = affVal;
+          if (ekVal) patchBody.custom_earnkaro_api_key = ekVal;
+        }
         await api(`/api/v1/forward-rules/${id}`, {
           method: "PATCH",
-          body: JSON.stringify({
-            header_text: document.getElementById("editHeader").value.trim() || null,
-            footer_text: document.getElementById("editFooter").value.trim() || null,
-            blacklist_phrases: readListField(document.getElementById("editBlacklist").value),
-            replace_rules: readEditReplaceRules(),
-          }),
+          body: JSON.stringify(patchBody),
         });
         closeEditRuleModal();
-        showToast(`Rule #${id} filters saved!`);
+        showToast(`Rule #${id} saved!`);
         loadAll();
       } catch (err) {
         showToast(err.message);
       }
     });
+
+    function renderDrafts(drafts) {
+      const el = document.getElementById("draftsContainer");
+      if (!el) return;
+      // Don't overwrite textarea while admin is actively editing a draft
+      if (document.activeElement && el.contains(document.activeElement)) return;
+      if (!drafts.length) {
+        el.innerHTML = `<div class="card muted" style="text-align:center;padding:24px;">No drafts waiting! Every forwarded post passed affiliate conversion.</div>`;
+        return;
+      }
+      const reasonLabel = (r) => {
+        if (r === "no_url_in_post") return "No URL";
+        if (r === "link_not_changed") return "Link unchanged";
+        if (r === "affiliate_conversion_failed") return "Conversion failed";
+        return r || "Held";
+      };
+      el.innerHTML = drafts.map(d => `
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div style="font-weight:700;">Draft #${esc(d.id)} · ${esc(d.rule_name)} <span class="mono muted">→ ${esc(d.destination_chat_id)}</span></div>
+              <div class="muted" style="font-size:0.75rem;">Deal #${esc(d.deal_id || "—")} · ${esc((d.created_at || "").slice(0, 19).replace("T", " "))}${d.has_image ? " · Has photo" : ""}</div>
+            </div>
+            <span class="pill p-amber">${esc(reasonLabel(d.reason))}</span>
+          </div>
+          <textarea id="draftText-${d.id}" style="min-height:110px;">${esc(d.rendered_text || "")}</textarea>
+          <div class="actions" style="justify-content:flex-end;margin-top:10px;">
+            <button type="button" class="btn btn-sm btn-danger" onclick="discardDraft(${d.id})">Discard</button>
+            <button type="button" class="btn btn-sm btn-dark" onclick="publishDraft(${d.id})">Publish to channel</button>
+          </div>
+        </div>
+      `).join("");
+    }
+
+    async function publishDraft(id) {
+      const txtEl = document.getElementById(`draftText-${id}`);
+      try {
+        await api(`/api/v1/forward-drafts/${id}/publish`, {
+          method: "POST",
+          body: JSON.stringify({ rendered_text: txtEl ? txtEl.value : null }),
+        });
+        showToast(`Draft #${id} published to channel!`);
+        loadAll();
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+
+    async function discardDraft(id) {
+      if (!confirm(`Discard draft #${id}?`)) return;
+      await api(`/api/v1/forward-drafts/${id}`, { method: "DELETE" });
+      showToast(`Draft #${id} discarded`);
+      loadAll();
+    }
 
     function addWlReplaceRow(findVal = "", replVal = "") {
       const container = document.getElementById("wlReplaceRows");
@@ -2290,8 +2415,13 @@
             blacklist_phrases,
             replace_rules,
             apply_affiliate: e.target.querySelector("input[name='apply_affiliate']").checked,
+            require_converted_link: e.target.querySelector("input[name='require_converted_link']").checked,
             include_image: e.target.querySelector("input[name='include_image']").checked,
             skip_duplicates: e.target.querySelector("input[name='skip_duplicates']").checked,
+            custom_affiliaters_api_key: (fd.get("custom_affiliaters_api_key") || "").trim() || null,
+            custom_earnkaro_api_key: (fd.get("custom_earnkaro_api_key") || "").trim() || null,
+            custom_amazon_tag: (fd.get("custom_amazon_tag") || "").trim() || null,
+            custom_priority: (fd.get("custom_priority") || "").trim() || null,
           }),
         });
         e.target.reset();

@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.core.metrics import metrics
 from app.core.security import require_scope
-from app.db.models import AppSetting, Deal, ForwardRule, Notification, Source, User, UserIdentity, Wishlist
+from app.db.models import AppSetting, Deal, ForwardLog, ForwardRule, Notification, Source, User, UserIdentity, Wishlist
 from app.db.session import get_db
 from app.schemas.api import (
     AckRequest,
@@ -20,6 +20,7 @@ from app.schemas.api import (
     DealResponse,
     DryRunEvaluation,
     DryRunResponse,
+    ForwardDraftPublishRequest,
     ForwardRuleCreate,
     ForwardRuleResponse,
     ForwardRuleUpdate,
@@ -33,6 +34,7 @@ from app.schemas.api import (
     WishlistResponse,
     WishlistUpdate,
 )
+from app.services.forwarder import publish_forward_draft
 from app.services.matcher import evaluate_wishlist_match
 from app.services.normalizer import extract_attributes, extract_brand, infer_category, normalize_text, unique_tokens
 from app.services.notifier import (
@@ -627,12 +629,38 @@ def affiliate_status(
     return request.app.state.affiliate_converter.provider_status()
 
 
+def _serialize_forward_rule(rule: ForwardRule) -> dict[str, object]:
+    return {
+        "id": rule.id,
+        "name": rule.name,
+        "source_ids": list(rule.source_ids or []),
+        "destination_chat_id": rule.destination_chat_id,
+        "apply_affiliate": rule.apply_affiliate,
+        "include_image": rule.include_image,
+        "header_text": rule.header_text,
+        "footer_text": rule.footer_text,
+        "blacklist_phrases": list(rule.blacklist_phrases or []),
+        "replace_rules": dict(rule.replace_rules or {}),
+        "skip_duplicates": rule.skip_duplicates,
+        "require_converted_link": rule.require_converted_link,
+        "has_custom_affiliaters_key": bool(rule.custom_affiliaters_api_key and rule.custom_affiliaters_api_key.strip()),
+        "has_custom_earnkaro_key": bool(rule.custom_earnkaro_api_key and rule.custom_earnkaro_api_key.strip()),
+        "custom_amazon_tag": rule.custom_amazon_tag,
+        "custom_priority": rule.custom_priority,
+        "is_active": rule.is_active,
+        "forwarded_count": rule.forwarded_count,
+        "last_forwarded_at": rule.last_forwarded_at,
+        "created_at": rule.created_at,
+    }
+
+
 @router.get("/forward-rules", response_model=list[ForwardRuleResponse])
 def list_forward_rules(
     db: Session = Depends(get_db),
     _client=Depends(require_scope("admin", "ingest")),
-) -> list[ForwardRule]:
-    return list(db.execute(select(ForwardRule).order_by(ForwardRule.id.desc())).scalars().all())
+) -> list[dict[str, object]]:
+    rules = list(db.execute(select(ForwardRule).order_by(ForwardRule.id.desc())).scalars().all())
+    return [_serialize_forward_rule(r) for r in rules]
 
 
 @router.post("/forward-rules", response_model=ForwardRuleResponse, status_code=status.HTTP_201_CREATED)
@@ -640,7 +668,7 @@ def create_forward_rule(
     body: ForwardRuleCreate,
     db: Session = Depends(get_db),
     _client=Depends(require_scope("admin")),
-) -> ForwardRule:
+) -> dict[str, object]:
     rule = ForwardRule(
         name=body.name.strip(),
         source_ids=[int(x) for x in body.source_ids],
@@ -652,12 +680,17 @@ def create_forward_rule(
         blacklist_phrases=[p.strip() for p in body.blacklist_phrases if p.strip()],
         replace_rules={k: v for k, v in body.replace_rules.items() if k.strip()},
         skip_duplicates=body.skip_duplicates,
+        require_converted_link=body.require_converted_link,
+        custom_affiliaters_api_key=(body.custom_affiliaters_api_key.strip() or None) if body.custom_affiliaters_api_key else None,
+        custom_earnkaro_api_key=(body.custom_earnkaro_api_key.strip() or None) if body.custom_earnkaro_api_key else None,
+        custom_amazon_tag=(body.custom_amazon_tag.strip() or None) if body.custom_amazon_tag else None,
+        custom_priority=(body.custom_priority.strip() or None) if body.custom_priority else None,
         is_active=True,
     )
     db.add(rule)
     db.commit()
     db.refresh(rule)
-    return rule
+    return _serialize_forward_rule(rule)
 
 
 @router.patch("/forward-rules/{rule_id}", response_model=ForwardRuleResponse)
@@ -666,15 +699,83 @@ def update_forward_rule(
     body: ForwardRuleUpdate,
     db: Session = Depends(get_db),
     _client=Depends(require_scope("admin")),
-) -> ForwardRule:
+) -> dict[str, object]:
     rule = db.get(ForwardRule, rule_id)
     if rule is None:
         raise HTTPException(status_code=404, detail="Forward rule not found")
     for field_name, val in body.model_dump(exclude_unset=True).items():
+        if field_name in ("custom_affiliaters_api_key", "custom_earnkaro_api_key", "custom_amazon_tag", "custom_priority"):
+            val = val.strip() if isinstance(val, str) else None
+            val = val or None
         setattr(rule, field_name, val)
     db.commit()
     db.refresh(rule)
-    return rule
+    return _serialize_forward_rule(rule)
+
+
+@router.get("/forward-drafts")
+def list_forward_drafts(
+    status_filter: str = "draft",
+    limit: int = 50,
+    db: Session = Depends(get_db),
+    _client=Depends(require_scope("admin")),
+) -> list[dict[str, object]]:
+    stmt = (
+        select(ForwardLog)
+        .where(ForwardLog.status == status_filter)
+        .order_by(ForwardLog.created_at.desc())
+        .limit(min(max(1, limit), 200))
+    )
+    logs = list(db.execute(stmt).scalars().all())
+    rules_map = {r.id: r for r in db.execute(select(ForwardRule)).scalars().all()}
+    return [
+        {
+            "id": log.id,
+            "rule_id": log.rule_id,
+            "rule_name": rules_map[log.rule_id].name if log.rule_id in rules_map else f"Rule #{log.rule_id}",
+            "destination_chat_id": rules_map[log.rule_id].destination_chat_id if log.rule_id in rules_map else "",
+            "deal_id": log.deal_id,
+            "status": log.status,
+            "reason": log.reason,
+            "rendered_text": log.rendered_text,
+            "raw_url": log.raw_url,
+            "affiliate_url": log.affiliate_url,
+            "affiliate_provider": log.affiliate_provider,
+            "has_image": bool(log.image_file_id),
+            "created_at": log.created_at.isoformat() if log.created_at else None,
+        }
+        for log in logs
+    ]
+
+
+@router.post("/forward-drafts/{draft_id}/publish")
+async def publish_draft_endpoint(
+    draft_id: int,
+    body: ForwardDraftPublishRequest,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    _client=Depends(require_scope("admin")),
+) -> dict[str, object]:
+    draft = db.get(ForwardLog, draft_id)
+    if draft is None:
+        raise HTTPException(status_code=404, detail="Draft not found")
+    ok, err = await publish_forward_draft(db, settings, draft, override_text=body.rendered_text)
+    if not ok:
+        raise HTTPException(status_code=400, detail=f"Failed to publish draft: {err}")
+    return {"ok": True, "id": draft.id, "status": draft.status}
+
+
+@router.delete("/forward-drafts/{draft_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_forward_draft(
+    draft_id: int,
+    db: Session = Depends(get_db),
+    _client=Depends(require_scope("admin")),
+) -> None:
+    draft = db.get(ForwardLog, draft_id)
+    if draft is None:
+        raise HTTPException(status_code=404, detail="Draft not found")
+    db.delete(draft)
+    db.commit()
 
 
 @router.delete("/forward-rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -730,6 +831,9 @@ def admin_overview(
     pending_alerts = db.execute(
         select(func.count(Notification.id)).where(Notification.status == "pending")
     ).scalar_one()
+    drafts_pending = db.execute(
+        select(func.count(ForwardLog.id)).where(ForwardLog.status == "draft")
+    ).scalar_one()
     return {
         "sources_total": total_sources,
         "sources_active": active_sources,
@@ -741,6 +845,7 @@ def admin_overview(
         "deals_duplicates": duplicate_deals,
         "alerts_sent": sent_alerts,
         "alerts_pending": pending_alerts,
+        "drafts_pending": drafts_pending,
         "affiliates": request.app.state.affiliate_converter.provider_status(),
         "telemetry": metrics.snapshot(),
     }

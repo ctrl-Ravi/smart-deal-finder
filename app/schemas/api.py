@@ -238,6 +238,11 @@ class ForwardRuleCreate(BaseModel):
     blacklist_phrases: list[str] = Field(default_factory=list)
     replace_rules: dict[str, str] = Field(default_factory=dict)
     skip_duplicates: bool = True
+    require_converted_link: bool = True
+    custom_affiliaters_api_key: str | None = None
+    custom_earnkaro_api_key: str | None = None
+    custom_amazon_tag: str | None = None
+    custom_priority: str | None = None
 
 
 class ForwardRuleUpdate(BaseModel):
@@ -251,6 +256,11 @@ class ForwardRuleUpdate(BaseModel):
     blacklist_phrases: list[str] | None = None
     replace_rules: dict[str, str] | None = None
     skip_duplicates: bool | None = None
+    require_converted_link: bool | None = None
+    custom_affiliaters_api_key: str | None = None
+    custom_earnkaro_api_key: str | None = None
+    custom_amazon_tag: str | None = None
+    custom_priority: str | None = None
     is_active: bool | None = None
 
 
@@ -268,7 +278,16 @@ class ForwardRuleResponse(BaseModel):
     blacklist_phrases: list[str]
     replace_rules: dict[str, str]
     skip_duplicates: bool
+    require_converted_link: bool = True
+    has_custom_affiliaters_key: bool = False
+    has_custom_earnkaro_key: bool = False
+    custom_amazon_tag: str | None = None
+    custom_priority: str | None = None
     is_active: bool
     forwarded_count: int
     last_forwarded_at: datetime | None
     created_at: datetime
+
+
+class ForwardDraftPublishRequest(BaseModel):
+    rendered_text: str | None = None
