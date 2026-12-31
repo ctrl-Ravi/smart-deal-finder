@@ -1336,12 +1336,12 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <!-- EDIT FORWARD RULE FILTERS MODAL -->
+  <!-- EDIT FORWARD RULE MODAL -->
   <div id="editRuleModal" class="overlay hidden">
-    <div class="login-card" style="max-width:560px;">
+    <div class="login-card" style="max-width:600px;max-height:90vh;overflow-y:auto;">
       <div class="card-head" style="margin-bottom:14px;">
         <div>
-          <h2 class="card-title" style="font-size:1.08rem;">Edit Replace &amp; Promo Filters</h2>
+          <h2 class="card-title" style="font-size:1.08rem;">Edit Forward Rule</h2>
           <p class="card-sub" id="editRuleSubtitle">Rule</p>
         </div>
         <button type="button" class="btn btn-sm" onclick="closeEditRuleModal()">×</button>
@@ -1349,6 +1349,26 @@
       <form id="editRuleForm">
         <input type="hidden" id="editRuleId" />
         <div class="form-grid">
+          <label class="field">Rule name<input type="text" id="editRuleName" placeholder="e.g. Main Deals Mirror" required /></label>
+          <label class="field">Destination channel (@username or -100…)<input type="text" id="editRuleDest" placeholder="@yourchannel or -100…" required /></label>
+        </div>
+        <div style="margin-top:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
+            <span style="font-size:0.79rem;font-weight:600;color:var(--text-2);">Source channels <span class="muted" style="font-weight:400;">(none selected = <strong>ALL</strong> active channels)</span></span>
+            <div class="actions">
+              <button type="button" class="btn btn-sm" onclick="setEditRuleSources(true)">Select all</button>
+              <button type="button" class="btn btn-sm" onclick="setEditRuleSources(false)">Clear</button>
+            </div>
+          </div>
+          <input type="text" id="editRuleSourceSearch" placeholder="Filter channels…" oninput="filterEditRuleSources()" style="margin-bottom:8px;width:100%;" />
+          <div id="editRuleSourcePicker" class="chip-pool" style="max-height:150px;overflow-y:auto;"></div>
+          <div id="editRoutePreview" class="route-box" style="margin-top:6px;">ALL active channels → destination</div>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:16px;margin-top:12px;align-items:center;">
+          <label class="switch"><input type="checkbox" id="editIncludeImage" checked /><span class="switch-track"></span><span style="font-size:0.8rem;">Include image</span></label>
+          <label class="switch"><input type="checkbox" id="editSkipDuplicates" checked /><span class="switch-track"></span><span style="font-size:0.8rem;">Skip duplicates</span></label>
+        </div>
+        <div class="form-grid" style="margin-top:12px;">
           <label class="field">Header text<input type="text" id="editHeader" placeholder="Optional start text" /></label>
           <label class="field">Footer text<input type="text" id="editFooter" placeholder="Optional end text" /></label>
         </div>
@@ -1851,7 +1871,7 @@
               <td style="font-variant-numeric:tabular-nums;"><strong>${esc(r.forwarded_count)}</strong></td>
               <td>${r.is_active ? `<span class="pill p-green"><span class="pill-dot"></span>Active</span>` : `<span class="pill p-gray">Paused</span>`}</td>
               <td class="actions">
-                <button class="btn btn-sm" onclick="openEditRuleModal(${r.id})">Edit replace</button>
+                <button class="btn btn-sm" onclick="openEditRuleModal(${r.id})">Edit</button>
                 <button class="btn btn-sm" onclick="toggleRuleField(${r.id}, 'apply_affiliate', ${!r.apply_affiliate})">${r.apply_affiliate ? "Affiliate off" : "Affiliate on"}</button>
                 <button class="btn btn-sm" onclick="toggleRuleField(${r.id}, 'is_active', ${!r.is_active})">${r.is_active ? "Pause" : "Resume"}</button>
                 <button class="btn btn-sm btn-danger" onclick="deleteRule(${r.id})">Delete</button>
@@ -1909,11 +1929,62 @@
       document.getElementById("editRulePreview").textContent = parts.join("\n\n");
     }
 
+    function renderEditRuleSourcePicker(selectedIds) {
+      const selected = new Set((selectedIds || []).map(String));
+      const pool = document.getElementById("editRuleSourcePicker");
+      pool.innerHTML = cachedSources.length
+        ? cachedSources.map(s => {
+            const sel = selected.has(String(s.id));
+            return `<label class="chip ${sel ? "selected" : ""}" data-search="${esc((s.name + " " + s.identifier + " " + s.id).toLowerCase())}">
+              <input type="checkbox" value="${esc(s.id)}" data-label="${esc(s.name)}" ${sel ? "checked" : ""} />
+              <span>#${esc(s.id)} ${esc(s.name)}${s.is_active ? "" : " (paused)"}</span>
+            </label>`;
+          }).join("")
+        : `<span class="muted">No channels available.</span>`;
+      pool.querySelectorAll("input").forEach(cb => cb.addEventListener("change", () => {
+        cb.closest(".chip").classList.toggle("selected", cb.checked);
+        updateEditRoutePreview();
+      }));
+      filterEditRuleSources();
+      updateEditRoutePreview();
+    }
+
+    function filterEditRuleSources() {
+      const q = (document.getElementById("editRuleSourceSearch").value || "").toLowerCase().trim();
+      document.querySelectorAll("#editRuleSourcePicker .chip").forEach(chip => {
+        const hay = chip.dataset.search || "";
+        chip.style.display = (!q || hay.includes(q)) ? "" : "none";
+      });
+    }
+
+    function setEditRuleSources(checked) {
+      document.querySelectorAll("#editRuleSourcePicker .chip").forEach(chip => {
+        if (chip.style.display === "none") return;
+        const cb = chip.querySelector("input");
+        cb.checked = checked;
+        chip.classList.toggle("selected", checked);
+      });
+      updateEditRoutePreview();
+    }
+
+    function updateEditRoutePreview() {
+      const checked = Array.from(document.querySelectorAll("#editRuleSourcePicker input:checked"));
+      const dest = document.getElementById("editRuleDest").value.trim() || "destination";
+      const srcText = checked.length ? `${checked.length} channel${checked.length === 1 ? "" : "s"} selected` : "ALL active channels";
+      document.getElementById("editRoutePreview").textContent = `${srcText} → ${dest}`;
+    }
+
     function openEditRuleModal(ruleId) {
       const rule = cachedRules.find(r => r.id === ruleId);
       if (!rule) return;
       document.getElementById("editRuleId").value = rule.id;
       document.getElementById("editRuleSubtitle").textContent = `#${rule.id} · ${rule.name} → ${rule.destination_chat_id}`;
+      document.getElementById("editRuleName").value = rule.name || "";
+      document.getElementById("editRuleDest").value = rule.destination_chat_id || "";
+      document.getElementById("editRuleSourceSearch").value = "";
+      renderEditRuleSourcePicker(rule.source_ids || []);
+      document.getElementById("editIncludeImage").checked = rule.include_image !== false;
+      document.getElementById("editSkipDuplicates").checked = rule.skip_duplicates !== false;
       document.getElementById("editHeader").value = rule.header_text || "";
       document.getElementById("editFooter").value = rule.footer_text || "";
       document.getElementById("editBlacklist").value = (rule.blacklist_phrases || []).join("\n");
@@ -1941,6 +2012,7 @@
       document.getElementById("editRuleModal").classList.add("hidden");
     }
 
+    document.getElementById("editRuleDest").addEventListener("input", updateEditRoutePreview);
     document.getElementById("editHeader").addEventListener("input", updateEditPreview);
     document.getElementById("editFooter").addEventListener("input", updateEditPreview);
     document.getElementById("editBlacklist").addEventListener("input", updateEditPreview);
@@ -1949,7 +2021,13 @@
       e.preventDefault();
       const id = document.getElementById("editRuleId").value;
       try {
+        const source_ids = Array.from(document.querySelectorAll("#editRuleSourcePicker input:checked")).map(i => Number(i.value));
         const patchBody = {
+          name: document.getElementById("editRuleName").value.trim(),
+          destination_chat_id: document.getElementById("editRuleDest").value.trim(),
+          source_ids,
+          include_image: document.getElementById("editIncludeImage").checked,
+          skip_duplicates: document.getElementById("editSkipDuplicates").checked,
           header_text: document.getElementById("editHeader").value.trim() || null,
           footer_text: document.getElementById("editFooter").value.trim() || null,
           blacklist_phrases: readListField(document.getElementById("editBlacklist").value),
