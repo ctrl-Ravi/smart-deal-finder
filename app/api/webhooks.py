@@ -232,6 +232,7 @@ async def wishlist_webhook(
         str(chat.get("id") or telegram_user_id),
         reply_obj.text,
         reply_markup=reply_obj.reply_markup,
+        remove_legacy_keyboard=reply_obj.remove_legacy_keyboard,
     )
     for target_chat_id, note_text in reply_obj.side_notifications:
         await send_wishlist_reply(settings, target_chat_id, note_text)

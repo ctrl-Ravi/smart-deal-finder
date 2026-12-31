@@ -60,6 +60,7 @@ class BotReply:
     edit_message: bool = False
     toast: str | None = None
     side_notifications: tuple[tuple[str, str], ...] = ()
+    remove_legacy_keyboard: bool = False
 
 
 def clear_bot_state() -> None:
@@ -613,10 +614,15 @@ def handle_wishlist_bot_message(
             return BotReply(
                 text=_welcome_text(user, display_name),
                 reply_markup=build_main_menu_markup(user),
+                remove_legacy_keyboard=True,
             )
 
         if cmd in ("/start", "/menu"):
-            return BotReply(text=_menu_text(user), reply_markup=build_main_menu_markup(user))
+            return BotReply(
+                text=_menu_text(user),
+                reply_markup=build_main_menu_markup(user),
+                remove_legacy_keyboard=True,
+            )
 
         if cmd in ("/refer", "/referral", "/invite"):
             return _refer_reply(db, user, bot_username=bot_username)
@@ -710,6 +716,58 @@ def handle_wishlist_bot_message(
             return BotReply(text="Notifications resumed! You'll get matched deals again.", reply_markup=build_main_menu_markup(user))
 
         return BotReply(text=_menu_text(user), reply_markup=build_main_menu_markup(user))
+
+    # Legacy EarnKaro reply-keyboard button labels cached on migrated users' phones:
+    # map them to real actions AND permanently clear the stale reply keyboard.
+    legacy_key = re.sub(r"\s+", " ", stripped).lower()
+    if legacy_key == "add products":
+        with _STATE_LOCK:
+            _USER_MODE[user.id] = {"mode": "await_product"}
+        return BotReply(
+            text=(
+                "Send the product name you want to track:\n"
+                "• <code>Samsung SSD 1TB</code>\n"
+                "• <code>iPhone 16 under 45000</code>\n"
+                "• <code>Royal Enfield gloves | discount: 30</code>"
+            ),
+            reply_markup=build_main_menu_markup(user),
+            remove_legacy_keyboard=True,
+        )
+    if legacy_key == "see products":
+        wishlists = db.execute(
+            select(Wishlist)
+            .where(Wishlist.user_id == user.id, Wishlist.is_active.is_(True))
+            .order_by(Wishlist.id.asc())
+        ).scalars().all()
+        return BotReply(
+            text=summarize_user_wishlists(wishlists),
+            reply_markup=build_main_menu_markup(user),
+            remove_legacy_keyboard=True,
+        )
+    if legacy_key == "delete all products":
+        rm_reply = _remove_menu_reply(db, user)
+        return BotReply(
+            text=rm_reply.text,
+            reply_markup=rm_reply.reply_markup,
+            edit_message=False,
+            remove_legacy_keyboard=True,
+        )
+    if legacy_key in ("turn off notification", "turn off notifications"):
+        user.notifications_paused = True
+        db.commit()
+        return BotReply(
+            text="Notifications paused. Tap <b>▶ Resume Alerts</b> or send /resume anytime.",
+            reply_markup=build_main_menu_markup(user),
+            remove_legacy_keyboard=True,
+        )
+    if legacy_key in ("turn on notification", "turn on notifications"):
+        user.notifications_paused = False
+        db.commit()
+        return BotReply(
+            text="Notifications resumed! You'll get matched deals again.",
+            reply_markup=build_main_menu_markup(user),
+            remove_legacy_keyboard=True,
+        )
 
     # Conversational follow-up state (e.g. user tapped "Set Max Price" or "Add Wishlist")
     with _STATE_LOCK:
@@ -982,6 +1040,7 @@ async def send_wishlist_reply(
     *,
     reply_markup: dict[str, Any] | None = None,
     message_id_to_edit: int | None = None,
+    remove_legacy_keyboard: bool = False,
     http_client: httpx.AsyncClient | None = None,
 ) -> bool:
     if not settings.wishlist_bot_token:
@@ -991,6 +1050,21 @@ async def send_wishlist_reply(
     client = http_client or httpx.AsyncClient(timeout=10.0)
     base = f"https://api.telegram.org/bot{settings.wishlist_bot_token}"
     try:
+        # Permanently clear stale cached ReplyKeyboardMarkup (e.g. from legacy EarnKaro bot)
+        # before sending an inline menu, since Telegram won't accept both markups in one call.
+        if remove_legacy_keyboard and message_id_to_edit is None:
+            try:
+                clr = await client.post(
+                    f"{base}/sendMessage",
+                    json={"chat_id": chat_id, "text": "⏳ Updating menu…", "reply_markup": {"remove_keyboard": True}},
+                )
+                if clr.status_code == 200:
+                    clr_mid = (clr.json().get("result") or {}).get("message_id")
+                    if clr_mid:
+                        await client.post(f"{base}/deleteMessage", json={"chat_id": chat_id, "message_id": clr_mid})
+            except httpx.HTTPError:
+                pass
+
         if message_id_to_edit is not None:
             payload: dict[str, Any] = {
                 "chat_id": chat_id,

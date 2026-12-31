@@ -267,3 +267,33 @@ def test_all_unique_deals_skips_unconverted_link_on_wishlist_bot(client, test_se
     assert len(user_notifs) == 1
     assert user_notifs[0]["status"] == "skipped"
     assert "unconverted_link" in (user_notifs[0]["error_message"] or "")
+
+
+def test_legacy_earnkaro_reply_keyboard_buttons_work_and_clear_keyboard(db_session: Session):
+    clear_bot_state()
+    r_add = handle_wishlist_bot_message(
+        db_session, telegram_user_id="5001", username="olduser", display_name="Old", text="Add Products"
+    )
+    assert "Send the product name" in r_add.text
+    assert r_add.remove_legacy_keyboard is True
+
+    r_see = handle_wishlist_bot_message(
+        db_session, telegram_user_id="5001", username="olduser", display_name="Old", text="See Products"
+    )
+    assert r_see.remove_legacy_keyboard is True
+
+    r_del = handle_wishlist_bot_message(
+        db_session, telegram_user_id="5001", username="olduser", display_name="Old", text="Delete All Products"
+    )
+    assert r_del.remove_legacy_keyboard is True
+
+    r_off = handle_wishlist_bot_message(
+        db_session, telegram_user_id="5001", username="olduser", display_name="Old", text="Turn Off Notification"
+    )
+    assert "paused" in r_off.text.lower()
+    assert r_off.remove_legacy_keyboard is True
+
+    r_menu = handle_wishlist_bot_message(
+        db_session, telegram_user_id="5001", username="olduser", display_name="Old", text="/menu"
+    )
+    assert r_menu.remove_legacy_keyboard is True
